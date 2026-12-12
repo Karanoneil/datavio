@@ -1,3 +1,9 @@
 [build]
   command = "npm run build"
   publish = "dist"
+
+# App Clip / QR links point at /scan; without the clip, Safari just opens the web app
+[[redirects]]
+  from = "/scan"
+  to = "/"
+  status = 200

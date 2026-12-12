@@ -9,12 +9,12 @@ website, a QR code, WhatsApp, or embedded in a mini-app.
 
 | Method | Phones | What the customer does | Expected accuracy |
 |---|---|---|---|
+| **3D scan** | iPhone 12 Pro or newer **Pro** (LiDAR). Today: free scanner app (Polycam, 3d Scanner App, Scaniverse) → **Upload a 3D scan**. Next: our App Clip (`ios-lidar/`), opened from a link with no install | Walk round the furniture once. Every size is measured, plus the footprint outline, chaise side and size, arms, and L/rounded shapes. A 30-second tape check confirms or corrects all sizes | ±1–2.5 cm on synthetic scans with 1 cm noise. **Not yet validated on real scans** (see PLAN.md §7) |
 | **AR tape** | Android + Chrome (ARCore phones, most mid/high-end) | Point the camera, tap two points. Each size is taken 3×; the app keeps the middle value and asks for another if readings disagree by >2%. | typically ±1–3% at 1–3 m (depends on phone and lighting) |
 | **Photo + A4 sheet** | **All phones, including iPhone** | Tape 1 or 2 A4/Letter sheets flat on the furniture, take one photo, tap the sheet corners and the two ends. Corners snap to the paper edges automatically. | the app **shows its own ± for every photo**; ±0.5–1.6% in tests with 2 sheets / 1 sheet |
 | **Tape measure** | All | Type the numbers in. | best (±0.5 cm) |
-| **LiDAR scan** *(optional, `ios-lidar/`)* | iPhone/iPad **Pro** only, needs a native app | Scan the room; outer sizes are pre-filled. | box-level only; see `ios-lidar/README.md` |
 
-Every size is tagged with where it came from (AR / photo / tape / LiDAR / *not measured*), and
+Every size is tagged with where it came from (3D scan / AR / photo / tape / *not measured*), and
 that tag goes into the order you receive. You'll always know which numbers to double-check.
 
 ### Why there's no credit-card reference
@@ -23,10 +23,11 @@ sofa magnifies every 1-pixel tap error about 25×, giving ±25% or worse. An A4 
 automatic edge snapping gives ±1–1.6%; two sheets side by side give ±0.5–0.8%. So the app
 only offers A4 and Letter sheets.
 
-### Why the 3D model is built from measurements (not a raw scan)
-A cover maker needs about 6 key sizes per item, not a mesh. Raw phone scans of soft fabric are
-lumpy and need cleaning before you can read reliable sizes off them. The app builds a clean
-model from the measured sizes, so what the customer sees in 3D **is** the size you'll cut.
+### Why the cover preview is built from measurements (not the raw scan)
+A cover maker needs the key sizes and the outline, not a lumpy mesh. The scan is *measured*
+(`src/scan/analyze.js`), and the 3D cover is rebuilt from those sizes (including a chaise or a
+one-arm end), so what the customer sees **is** the size you'll cut. The raw scan stays linked in
+the order (`?scan=<id>`) so your team can check it.
 
 ## What the customer gets
 - Live 3D preview that updates as they measure: rotate 360°, pinch-zoom, sizes labelled on the model.
@@ -94,6 +95,10 @@ src/viewer.js         360° viewer, labels, GLB/USDZ export
 src/ar-measure.js     AR tape (WebXR, Android Chrome)
 src/photo-measure.js  photo + sheet measuring (all phones)
 src/main.js           screens and order sending
+src/scan/analyze.js   3D scan → sizes, outline, chaise/arms (pure JS, unit-tested)
+src/scan/scan-ui.js   scan review screen: load GLB/OBJ/PLY/STL/USDZ, tape check, outline SVG
+netlify/functions/    /api/scans: stores furniture-only scans (Netlify Blobs)
+PLAN.md               product plan: customer pain points, roadmap, validation, costs
 test/                 automated tests (npm test)
-ios-lidar/            optional iPhone Pro LiDAR companion (starter code)
+ios-lidar/            iPhone LiDAR App Clip (written, not yet compiled) + setup guide
 ```
