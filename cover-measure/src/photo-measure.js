@@ -22,7 +22,11 @@ async function loadImage(file) {
   return { bitmap, gray: { width: W, height: H, data: gray }, W, H };
 }
 
-export function measurePhoto({ label, how, hint, unit = 'cm' }) {
+/**
+ * @param {{label: string, how: string, hint?: string, unit?: string, frames?: {blob: Blob, url: string}[]}} o
+ *   frames: photos/video frames the customer already gave — they pick one instead of taking a new photo
+ */
+export function measurePhoto({ label, how, hint, unit = 'cm', frames = null }) {
   return new Promise((resolve) => {
     const root = document.createElement('div');
     root.className = 'photo-editor';
@@ -41,7 +45,9 @@ export function measurePhoto({ label, how, hint, unit = 'cm' }) {
           <li>Stand 1.5–3 m away, as square-on as you can; the whole sheet and both ends must be visible.</li>
           <li>The sheet must lie flat on the <b>same plane</b> as what you measure.</li>
         </ul>
-        <label class="btn primary big file-btn">📷 Take / choose photo
+        ${frames?.length ? `<p class="pe-hint"><b>Pick the picture</b> where the sheet and both ends of “${label}” are clearly visible:</p>
+        <div class="pe-frames">${frames.map((f, i) => `<button class="pe-frame" data-frame="${i}"><img src="${f.url}" alt="frame ${i + 1}"></button>`).join('')}</div>` : ''}
+        <label class="btn ${frames?.length ? '' : 'primary big'} file-btn">📷 ${frames?.length ? 'Or take a new photo' : 'Take / choose photo'}
           <input type="file" accept="image/*" capture="environment" hidden>
         </label>
         ${cache ? '<button class="btn" data-a="reuse">Re-use previous photo</button>' : ''}
@@ -217,6 +223,10 @@ export function measurePhoto({ label, how, hint, unit = 'cm' }) {
     const onResize = () => img && layout();
     addEventListener('resize', onResize);
 
+    root.querySelectorAll('[data-frame]').forEach((b) => b.addEventListener('click', async () => {
+      $('.pe-hint').textContent = 'Loading picture…';
+      begin(await loadImage(frames[+b.dataset.frame].blob), false);
+    }));
     root.addEventListener('click', (e) => {
       const a = e.target.closest('[data-a]')?.dataset.a;
       if (!a) return;

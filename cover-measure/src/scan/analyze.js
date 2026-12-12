@@ -87,6 +87,103 @@ function toYUp(pts, upAxis, scale) {
   return out;
 }
 
+/**
+ * Find the floor in a scan of ANY orientation (photo-based scanners often export tilted or
+ * upside-down models) and return the rotation that makes it horizontal with the furniture on top.
+ * Works in file units (tolerance relative to the scan size), so unscaled models work too.
+ * Returns { R: [9] row-major, found, tiltDeg }.
+ */
+export function levelRotation(pts, seed = 11) {
+  const n = pts.length / 3;
+  const step = Math.max(1, Math.floor(n / 30000));
+  const P = [];
+  for (let i = 0; i < n; i += step) P.push([pts[3 * i], pts[3 * i + 1], pts[3 * i + 2]]);
+  let mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+  for (const p of P) for (let k = 0; k < 3; k++) { if (p[k] < mn[k]) mn[k] = p[k]; if (p[k] > mx[k]) mx[k] = p[k]; }
+  const diag = Math.hypot(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]) || 1;
+  const tol = diag * 0.006;
+  let rs = seed;
+  const rnd = () => { rs = (rs * 16807) % 2147483647; return rs / 2147483647; };
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  // a few large planes by RANSAC (each found plane's points are removed before the next)
+  let rest = P;
+  const planes = [];
+  for (let k = 0; k < 4 && rest.length > 200; k++) {
+    let best = null;
+    for (let it = 0; it < 400; it++) {
+      const a = rest[(rnd() * rest.length) | 0], b = rest[(rnd() * rest.length) | 0], c = rest[(rnd() * rest.length) | 0];
+      const nrm = cross([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+      const L = Math.hypot(...nrm);
+      if (L < 1e-9) continue;
+      const nn = nrm.map((x) => x / L), d = nn[0] * a[0] + nn[1] * a[1] + nn[2] * a[2];
+      let cnt = 0;
+      for (let i = 0; i < rest.length; i += 3) if (Math.abs(nn[0] * rest[i][0] + nn[1] * rest[i][1] + nn[2] * rest[i][2] - d) < tol) cnt++;
+      if (!best || cnt > best.cnt) best = { n: nn, d, cnt };
+    }
+    if (!best) break;
+    const inl = [], out = [];
+    for (const p of rest) (Math.abs(best.n[0] * p[0] + best.n[1] * p[1] + best.n[2] * p[2] - best.d) < tol ? inl : out).push(p);
+    if (inl.length < P.length * 0.04) break;
+    // refine the normal by least squares (smallest-eigenvector via power iteration on the inverse is overkill;
+    // averaging the cross products of random inlier triples is robust and simple)
+    let acc = [0, 0, 0];
+    for (let it = 0; it < 300; it++) {
+      const a = inl[(rnd() * inl.length) | 0], b = inl[(rnd() * inl.length) | 0], c = inl[(rnd() * inl.length) | 0];
+      let nrm = cross([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+      const L = Math.hypot(...nrm);
+      if (L < diag * diag * 1e-4) continue;
+      if (nrm[0] * best.n[0] + nrm[1] * best.n[1] + nrm[2] * best.n[2] < 0) nrm = nrm.map((x) => -x);
+      acc = acc.map((x, i) => x + nrm[i]);
+    }
+    const La = Math.hypot(...acc);
+    const nn = La > 0 ? acc.map((x) => x / La) : best.n;
+    const ds = inl.map((p) => nn[0] * p[0] + nn[1] * p[1] + nn[2] * p[2]).sort((x, y) => x - y);
+    planes.push({ n: nn, d: ds[ds.length >> 1], cnt: inl.length });
+    rest = out;
+  }
+  // the floor: a big plane with (almost) everything on one side of it
+  let floor = null;
+  for (const pl of planes) {
+    let above = 0, below = 0;
+    for (const p of P) {
+      const h = pl.n[0] * p[0] + pl.n[1] * p[1] + pl.n[2] * p[2] - pl.d;
+      if (h > tol * 2) above++; else if (h < -tol * 2) below++;
+    }
+    const off = P.length - pl.cnt;
+    const one = Math.max(above, below), other = Math.min(above, below);
+    if (off > 50 && one > off * 0.6 && other < Math.max(30, P.length * 0.03)) {
+      const up = above >= below ? pl.n : pl.n.map((x) => -x);
+      if (!floor || pl.cnt > floor.cnt) floor = { up, cnt: pl.cnt };
+    }
+  }
+  if (!floor) return { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], found: false, tiltDeg: 0 };
+  // rotation taking `up` to +Y (Rodrigues)
+  const u = floor.up, y = [0, 1, 0];
+  const v = cross(u, y), c = u[1], sN = Math.hypot(...v);
+  let R;
+  if (sN < 1e-9) R = c > 0 ? [1, 0, 0, 0, 1, 0, 0, 0, 1] : [1, 0, 0, 0, -1, 0, 0, 0, -1];
+  else {
+    const k = v.map((x) => x / sN), t = 1 - c, s = sN;
+    R = [
+      c + k[0] * k[0] * t, k[0] * k[1] * t - k[2] * s, k[0] * k[2] * t + k[1] * s,
+      k[1] * k[0] * t + k[2] * s, c + k[1] * k[1] * t, k[1] * k[2] * t - k[0] * s,
+      k[2] * k[0] * t - k[1] * s, k[2] * k[1] * t + k[0] * s, c + k[2] * k[2] * t,
+    ];
+  }
+  return { R, found: true, tiltDeg: Math.acos(Math.max(-1, Math.min(1, c))) * 180 / Math.PI };
+}
+
+function rotate(pts, R) {
+  const out = new Float32Array(pts.length);
+  for (let i = 0; i < pts.length; i += 3) {
+    const x = pts[i], y = pts[i + 1], z = pts[i + 2];
+    out[i] = R[0] * x + R[1] * y + R[2] * z;
+    out[i + 1] = R[3] * x + R[4] * y + R[5] * z;
+    out[i + 2] = R[6] * x + R[7] * y + R[8] * z;
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ floor + segmentation
 function findFloor(pts) {
   const n = pts.length / 3;
@@ -309,8 +406,33 @@ function closeGaps(occ, nu, nv) { // one-cell morphological closing to fill scan
 export function analyzeScan(o) {
   const warnings = [];
   const raw = o.isPointCloud ? o.positions : samplePoints(o.positions, o.index, o.samples || 250000);
-  const unit = o.unitScale ? { scale: o.unitScale, unit: 'set' } : guessUnitScale(raw);
-  const pts = toYUp(raw, o.upAxis || 'y', unit.scale);
+  const unit = o.unitScale ? { scale: o.unitScale, unit: 'set' } : { ...guessUnitScale(raw) };
+  // upAxis 'auto' (default): find the floor whatever way the file is oriented
+  const upAxis = o.upAxis || 'auto';
+  let pts = toYUp(raw, upAxis === 'z' ? 'z' : 'y', unit.scale);
+  let level = null;
+  if (upAxis === 'auto') {
+    const lv = levelRotation(pts);
+    if (lv.found && lv.tiltDeg > 0.3) { level = lv.R; pts = rotate(pts, level); }
+    if (!lv.found) warnings.push('Could not find the floor to level the scan — if it looks tilted, set the up direction in Scan settings.');
+  }
+  // Photo/video-based scans have no real size. If the user says so (scaleUnknown) or the size is
+  // implausible for furniture, bring it to a typical size so the analysis thresholds work; the
+  // UI then asks for ONE tape measurement and re-runs with the exact scale.
+  let scaleUnknown = !!o.scaleUnknown && !o.unitScale;
+  {
+    const f0 = findFloor(pts);
+    const hs = [];
+    for (let i = 1; i < pts.length; i += 3 * Math.max(1, Math.floor(pts.length / 90000))) hs.push(pts[i] - f0.y);
+    const h99 = percentile(hs, 99);
+    if (!o.unitScale && (h99 < 0.2 || h99 > 4.5)) scaleUnknown = true;
+    if (scaleUnknown && h99 > 0) {
+      const k = 0.85 / h99; // typical back/table height
+      for (let i = 0; i < pts.length; i++) pts[i] *= k;
+      unit.scale *= k; unit.unit = 'unknown';
+      warnings.push('This scan has no real-world size (photo/video scan). Enter ONE size measured with a tape and every size is scaled from it.');
+    }
+  }
   const floor = findFloor(pts);
   if (!floor.found) warnings.push('No floor in the scan — height is measured from the lowest point (legs). Include some floor around the furniture next time.');
 
@@ -318,7 +440,9 @@ export function analyzeScan(o) {
   if (!pieces.length) throw new Error('Nothing found above the floor. Check the up-axis and units.');
   let piece = pieces[0];
   if (o.pick) {
-    const [px, py, pz] = toYUp(Float32Array.from(o.pick), o.upAxis || 'y', unit.scale);
+    let pk = toYUp(Float32Array.from(o.pick), upAxis === 'z' ? 'z' : 'y', unit.scale);
+    if (level) pk = rotate(pk, level);
+    const [px, py, pz] = pk;
     let bestD = Infinity;
     for (const pc of pieces.slice(0, 30)) for (let k = 0; k < pc.length; k += 7) {
       const i = pc[k], d = (pts[3 * i] - px) ** 2 + (pts[3 * i + 1] - py) ** 2 + (pts[3 * i + 2] - pz) ** 2;
@@ -453,7 +577,8 @@ export function analyzeScan(o) {
     sections,
     coverage,
     warnings,
-    frame: { ux: rect.ux, uz: rect.uz, u0: rect.u0, v0: rect.v0, floorY: floor.y, ops: ctx.ops, L: ctx.L, D: ctx.D, scale: unit.scale, upAxis: o.upAxis || 'y' },
+    scaleUnknown,
+    frame: { ux: rect.ux, uz: rect.uz, u0: rect.u0, v0: rect.v0, floorY: floor.y, ops: ctx.ops, L: ctx.L, D: ctx.D, scale: unit.scale, upAxis: upAxis === 'z' ? 'z' : 'y', level },
     grid: { H: ctx.H, cnt: ctx.cnt, nu: ctx.nu, nv: ctx.nv, cell: CELL },
     local: ctx.local,
     pieces: pieces.length,
@@ -758,4 +883,14 @@ export function slice(local, axis, at, thickness = 0.01) {
 /** Re-scale every length by a factor (from the customer's tape check). */
 export function rescaleDims(dims, f) {
   return Object.fromEntries(Object.entries(dims).map(([k, v]) => [k, k === 'drop' ? v : Math.round(v * f * 10) / 10]));
+}
+
+/**
+ * Scale for a re-run, from one size the customer measured with a tape.
+ * Use as analyzeScan({ …, unitScale: scaleFromTape(result, 'width', 212) }).
+ */
+export function scaleFromTape(result, key, tapeCm) {
+  const scanned = result.dims[key];
+  if (!(scanned > 0) || !(tapeCm > 0)) throw new Error('Need a positive scanned size and tape value');
+  return result.unit.scale * (tapeCm / scanned);
 }

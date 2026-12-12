@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { Viewer } from '../viewer.js';
-import { analyzeScan, rescaleDims } from './analyze.js';
+import { analyzeScan, rescaleDims, scaleFromTape } from './analyze.js';
 import { TYPES } from '../furniture.js';
 import { fmt, CM_PER_IN } from '../geometry.js';
 
@@ -83,6 +83,7 @@ export function frameMatrix(f) {
   const A = f.upAxis === 'z'
     ? new THREE.Matrix4().set(s, 0, 0, 0, 0, 0, s, 0, 0, -s, 0, 0, 0, 0, 0, 1)
     : new THREE.Matrix4().makeScale(s, s, s);
+  if (f.level) { const R = f.level; A.premultiply(new THREE.Matrix4().set(R[0], R[1], R[2], 0, R[3], R[4], R[5], 0, R[6], R[7], R[8], 0, 0, 0, 0, 1)); }
   const m = A.premultiply(new THREE.Matrix4().makeTranslation(0, -f.floorY, 0));
   m.premultiply(new THREE.Matrix4().set(f.ux, 0, f.uz, -f.u0, 0, 1, 0, 0, -f.uz, 0, f.ux, -f.v0, 0, 0, 0, 1));
   for (const op of f.ops) {
@@ -142,7 +143,8 @@ export async function renderScan(app, o) {
   try { scan = await loadScan(o.buffer, ext); }
   catch (e) { panel.innerHTML = `<div class="note warn">⚠️ ${h(e.message)}</div><button class="btn" data-a="back2">Back</button>`; panel.querySelector('[data-a=back2]').onclick = o.onBack; return; }
 
-  let opts = { type: 'auto', upAxis: ext === 'stl' ? 'z' : 'y', unitScale: null, pick: null };
+  let opts = { type: 'auto', upAxis: 'auto', unitScale: null, pick: null, scaleUnknown: !!o.scaleUnknown };
+  let pendingTape = null; // { key, cm, tries } while scaling an unscaled scan from one tape size
   let result = null, dims = null, sources = {}, matrix = null;
   const outlineGroup = new THREE.Group();
   viewer.scene.add(outlineGroup);
@@ -158,8 +160,23 @@ export async function renderScan(app, o) {
         renderPanel(true);
         return;
       }
+      // scaling from the customer's tape: re-run until the taped size matches (usually 1–2 runs)
+      if (pendingTape) {
+        const got = result.dims[pendingTape.key];
+        if (got > 0 && Math.abs(got - pendingTape.cm) / pendingTape.cm > 0.005 && pendingTape.tries < 3) {
+          pendingTape.tries++;
+          opts.unitScale = scaleFromTape(result, pendingTape.key, pendingTape.cm);
+          run();
+          return;
+        }
+      }
       dims = { ...result.dims };
       sources = Object.fromEntries(Object.keys(dims).map((k) => [k, { src: 'scan', conf: result.confidence[k] || 'medium' }]));
+      if (pendingTape) {
+        dims[pendingTape.key] = pendingTape.cm;
+        sources[pendingTape.key] = { src: 'tape', conf: 'tape' };
+        pendingTape = null;
+      }
       draw();
       renderPanel();
     }, 30);
@@ -241,7 +258,8 @@ export async function renderScan(app, o) {
     const typeSel = `<label class="opt">Furniture <select data-k="type">
       ${['auto', 'sofa', 'table', 'chair'].map((k) => `<option value="${k}" ${opts.type === k ? 'selected' : ''}>${k === 'auto' ? `Auto (${TYPES[t].label})` : TYPES[k].label}</option>`).join('')}</select></label>`;
     const adv = `<details class="adv"><summary>Scan settings</summary>
-      <label class="opt">Up direction <select data-k="up"><option value="y" ${opts.upAxis === 'y' ? 'selected' : ''}>Y (most apps)</option><option value="z" ${opts.upAxis === 'z' ? 'selected' : ''}>Z</option></select></label>
+      <label class="opt">Up direction <select data-k="up"><option value="auto" ${opts.upAxis === 'auto' ? 'selected' : ''}>Automatic (find the floor)</option><option value="y" ${opts.upAxis === 'y' ? 'selected' : ''}>Y</option><option value="z" ${opts.upAxis === 'z' ? 'selected' : ''}>Z</option></select></label>
+      <label class="opt"><span>Photo/video-based scan (no real size)</span> <input type="checkbox" data-k="unscaled" ${opts.scaleUnknown ? 'checked' : ''}></label>
       <label class="opt">File units <select data-k="units">${[['', `Auto (${result?.unit.unit || '?'})`], ['1', 'metres'], ['0.01', 'centimetres'], ['0.001', 'millimetres'], ['0.0254', 'inches']].map(([v, l]) => `<option value="${v}" ${String(opts.unitScale ?? '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     </details>`;
     if (errorOnly) { panel.insertAdjacentHTML('beforeend', typeSel + adv); bindPanel(); return; }
@@ -252,8 +270,14 @@ export async function renderScan(app, o) {
     panel.innerHTML = `
       <div class="panel-head"><h2>${TYPES[t].icon} Your ${TYPES[t].label.toLowerCase()}</h2></div>
       ${typeSel}
-      <p class="muted small">Measured from your 3D scan. Sizes marked <b>please tape-measure</b> are hard to see in scans — a quick tape check makes them exact.</p>
-      <ol class="dims">
+      ${result.scaleUnknown ? `<div class="scale-card">
+        <b>📏 One tape measurement needed</b>
+        <p class="small">This scan came from photos/video, so it has the right shape but not the real size. Measure one size with a tape — every other size is scaled from it.</p>
+        <select data-k="scaleKey">${TYPES[t].dims.filter((d) => dims[d.key] != null && d.ar === 'horizontal').map((d) => `<option value="${d.key}">${d.label}</option>`).join('')}</select>
+        <div class="row"><input type="number" inputmode="decimal" step="0.1" placeholder="tape (${unit})" data-k="scaleVal"><button class="btn primary" data-a="setScale">Set size</button></div>
+        <div class="muted small">Tip: the overall width/length is easiest and most accurate.</div>
+      </div>` : '<p class="muted small">Measured from your 3D scan. Sizes marked <b>please tape-measure</b> are hard to see in scans — a quick tape check makes them exact.</p>'}
+      <ol class="dims ${result.scaleUnknown ? 'dim-off' : ''}">
         ${TYPES[t].dims.filter((d) => dims[d.key] != null).map((d) => {
           const s = sources[d.key] || { src: 'scan', conf: 'medium' };
           const [cls, txt] = CONF[s.src === 'tape' ? 'tape' : s.conf] || CONF.medium;
@@ -280,7 +304,7 @@ export async function renderScan(app, o) {
         ${result.coverage < 0.5 ? '<div class="note warn">⚠️ Parts of the furniture are missing from the scan. Scan again, walking all the way around.</div>' : ''}</div>
       ${adv}
       <div class="order-actions">
-        <button class="btn primary big" data-a="use">Use these sizes → see my cover</button>
+        <button class="btn primary big" data-a="use" ${result.scaleUnknown ? 'disabled title="Enter one tape measurement first"' : ''}>Use these sizes → see my cover</button>
         <button class="btn" data-a="svg">⬇️ Outline (SVG 1:1)</button>
         <button class="btn ghost" data-a="rescan">Scan / upload again</button>
       </div>`;
@@ -292,6 +316,16 @@ export async function renderScan(app, o) {
     q('[data-k=type]')?.addEventListener('change', (e) => { opts.type = e.target.value; run(); });
     q('[data-k=up]')?.addEventListener('change', (e) => { opts.upAxis = e.target.value; opts.pick = null; run(); });
     q('[data-k=units]')?.addEventListener('change', (e) => { opts.unitScale = e.target.value ? +e.target.value : null; run(); });
+    q('[data-k=unscaled]')?.addEventListener('change', (e) => { opts.scaleUnknown = e.target.checked; opts.unitScale = null; run(); });
+    q('[data-a=setScale]')?.addEventListener('click', () => {
+      const v = parseFloat(q('[data-k=scaleVal]').value);
+      if (!Number.isFinite(v) || v <= 0) { q('[data-k=scaleVal]').focus(); return; }
+      const key = q('[data-k=scaleKey]').value, cm = unit === 'in' ? v * CM_PER_IN : v;
+      pendingTape = { key, cm, tries: 0 };
+      opts.unitScale = scaleFromTape(result, key, cm);
+      opts.scaleUnknown = false;
+      run();
+    });
     if (!result) return;
     panel.querySelectorAll('[data-dim]').forEach((inp) => inp.addEventListener('change', () => {
       const v = parseFloat(inp.value);

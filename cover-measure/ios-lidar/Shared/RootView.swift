@@ -31,7 +31,7 @@ struct RootView: View {
                         Picker("Furniture", selection: $launch.kind) {
                             ForEach(FurnitureKind.allCases) { Text($0.label).tag($0) }
                         }
-                        Button { openURL(webURL("photo")) } label: { Label("Photo, video or upload", systemImage: "photo.on.rectangle") }
+                        Button { openURL(webURL("video")) } label: { Label("Photo, video or upload", systemImage: "photo.on.rectangle") }
                         Button { openURL(webURL("manual")) } label: { Label("Type sizes in", systemImage: "keyboard") }
                     } label: {
                         Label("More ways", systemImage: "ellipsis.circle")

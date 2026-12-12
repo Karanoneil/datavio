@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { buildModel, makeMaterials } from '../src/models.js';
 import { defaults } from '../src/furniture.js';
-import { analyzeScan, samplePoints } from '../src/scan/analyze.js';
+import { analyzeScan, samplePoints, scaleFromTape } from '../src/scan/analyze.js';
 
 function mergeGroup(group) {
   const pos = [], idx = [];
@@ -189,5 +189,52 @@ test('sparse scan (thinned export, ~1 point per 2 cm cell) still orients and mea
     near(r.dims.height, 85, 2.5, `back height @${samples}`);
     near(r.dims.seatHeight, 45, 2, `seat height @${samples}`);
     near(r.dims.seatDepth, 67.5, 4, `seat depth @${samples}`);
+  }
+});
+
+// rotate a y-up point cloud by an arbitrary 3-D rotation and scale (like a photo-based export)
+function tumble(pts, ax, ay, az, k) {
+  const [ca, sa, cb, sb, cc, sc] = [Math.cos(ax), Math.sin(ax), Math.cos(ay), Math.sin(ay), Math.cos(az), Math.sin(az)];
+  const out = new Float32Array(pts.length);
+  for (let i = 0; i < pts.length; i += 3) {
+    let x = pts[i], y = pts[i + 1], z = pts[i + 2];
+    [y, z] = [ca * y - sa * z, sa * y + ca * z];
+    [x, z] = [cb * x + sb * z, -sb * x + cb * z];
+    [x, y] = [cc * x - sc * y, sc * x + cc * y];
+    out[i] = x * k; out[i + 1] = y * k; out[i + 2] = z * k;
+  }
+  return out;
+}
+const sectional = () => boxes([
+  [[-1.3, 0, -0.475], [1.3, 0.33, 0.475]], [[0.4, 0, 0.475], [1.3, 0.33, 1.125]],
+  [[-1.1, 0.33, -0.2], [1.3, 0.45, 0.475]], [[0.4, 0.33, 0.475], [1.3, 0.45, 1.125]],
+  [[-1.3, 0.33, -0.475], [1.3, 0.85, -0.2]], [[-1.3, 0.33, -0.2], [-1.1, 0.62, 0.475]],
+]);
+
+test('tilted / upside-down export is levelled automatically (no up-axis setting)', () => {
+  const base = fakeScan(sectional(), { rot: 0.7, floorSize: 2.6 });
+  for (const [ax, ay, az] of [[1.2, 0.3, 0.4], [Math.PI, 0.2, 0], [0.5, -1, 2.2], [Math.PI / 2, 0, 0]]) {
+    const r = analyzeScan({ positions: tumble(base, ax, ay, az, 1), isPointCloud: true, unitScale: 1 });
+    near(r.dims.width, 260, 2.5, `width @${ax},${ay},${az}`);
+    near(r.dims.height, 85, 2.5, `height @${ax},${ay},${az}`);
+    near(r.dims.seatHeight, 45, 2.5, `seat @${ax},${ay},${az}`);
+    assert.equal(r.extra.layout, 'chaise right');
+  }
+});
+
+test('photo-based scan with no real size: one tape measurement fixes every size', () => {
+  const base = fakeScan(sectional(), { rot: 0.7, floorSize: 2.6 });
+  for (const k of [0.137, 3.7, 1]) {
+    const pts = tumble(base, 0.9, 0.4, -0.3, k);
+    const r1 = analyzeScan({ positions: pts, isPointCloud: true, scaleUnknown: true });
+    assert.ok(r1.scaleUnknown, 'flagged as unscaled');
+    // customer tapes the overall width: 260 cm
+    const unitScale = scaleFromTape(r1, 'width', 260);
+    const r2 = analyzeScan({ positions: pts, isPointCloud: true, unitScale });
+    assert.ok(!r2.scaleUnknown);
+    near(r2.dims.width, 260, 1, `width k=${k}`);
+    near(r2.dims.height, 85, 2.5, `height k=${k}`);
+    near(r2.dims.seatHeight, 45, 2.5, `seat k=${k}`);
+    near(r2.dims.chaiseDepth, 160, 2.5, `chaise k=${k}`);
   }
 });

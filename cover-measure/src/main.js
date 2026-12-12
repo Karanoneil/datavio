@@ -7,6 +7,7 @@ import { Viewer } from './viewer.js';
 import { arSupported, measureAR } from './ar-measure.js';
 import { measurePhoto } from './photo-measure.js';
 import { renderScan } from './scan/scan-ui.js';
+import { extractFrames } from './video-frames.js';
 
 const app = document.getElementById('app');
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -40,13 +41,16 @@ function startType(type) {
 }
 
 // Prefill from URL, e.g. from the iPhone LiDAR companion app:
-// ?type=sofa&width=212.4&depth=94&height=86&src=lidar
+// ?type=sofa&width=212.4&depth=94&height=86&src=lidar|ar   — sizes measured in the app
+// ?type=sofa&method=photo|video|upload|manual             — "other ways" chosen in the app
 const prefilled = (function fromURL() {
   const q = new URLSearchParams(location.search);
   const type = q.get('type');
   if (!type || !TYPES[type]) return false;
-  startType(type);
-  const src = q.get('src') === 'lidar' ? 'lidar' : 'manual';
+  const method = ['photo', 'video', 'upload', 'manual'].includes(q.get('method')) ? q.get('method') : null;
+  const hasDims = TYPES[type].dims.some((d) => q.get(d.key) != null);
+  if (state.type !== type || hasDims || !state.dims) startType(type);
+  const src = { lidar: 'lidar', ar: 'ar' }[q.get('src')] || 'manual';
   for (const d of TYPES[type].dims) {
     const v = parseFloat(q.get(d.key));
     if (Number.isFinite(v)) { state.dims[d.key] = v; state.sources[d.key] = { src }; }
@@ -54,7 +58,7 @@ const prefilled = (function fromURL() {
   for (const o of TYPES[type].options) if (q.get(o.key)) state.opts[o.key] = isNaN(+q.get(o.key)) ? q.get(o.key) : +q.get(o.key);
   history.replaceState(null, '', location.pathname);
   save();
-  return true;
+  return { method, type };
 })();
 
 // ---------------------------------------------------------------- helpers
@@ -75,43 +79,51 @@ function sourceChip(key) {
 }
 
 // ---------------------------------------------------------------- screens
-function renderHome() {
+const ANY_ACCEPT = `${SCAN_ACCEPT},image/*,video/*`;
+let media = null; // { kind: 'video' | 'photos', frames: [{ blob, url }] } — pictures to measure on (not saved)
+
+function disposeViewer() {
   if (viewer) { viewer.renderer.setAnimationLoop(null); viewer.renderer.dispose(); viewer = null; }
+}
+
+function renderHome() {
+  disposeViewer();
   app.innerHTML = `
     <section class="home">
       <header class="brand"><img src="/icon.svg" alt="" width="40" height="40"><div><h1>${h(STORE.name)}</h1><p>${h(STORE.tagline)}</p></div></header>
-      <div class="scan-card">
-        <h2>📱 Scan your furniture</h2>
-        <p>Walk around it with your phone for ~30 seconds. We measure length, depth, height, arms, chaise and odd shapes automatically.</p>
-        ${STORE.appClipURL ? `<a class="btn primary big" href="${h(STORE.appClipURL)}">Start iPhone scan</a>` : ''}
-        <label class="btn ${STORE.appClipURL ? '' : 'primary big'}">Upload a 3D scan<input type="file" accept="${SCAN_ACCEPT}" hidden data-scanfile></label>
-        <button class="btn ghost" data-a="sample">See how it works: try a sample scan</button>
-        <details class="hint"><summary>No scanner app?</summary>
-          <p>On an iPhone 12 Pro or newer Pro model (LiDAR), the free <b>3d Scanner App</b>, <b>Polycam</b> or <b>Scaniverse</b> work well: scan in LiDAR mode, export as <b>GLB, OBJ, PLY or USDZ</b>, then upload it here.</p>
-          <p>Tips: clear cushions/throws off the furniture you don't want covered, keep 1–2 m away, walk all the way round, and include some floor.</p>
-          <p>No LiDAR? Pick your furniture below and use photo or tape measuring instead.</p>
-        </details>
-      </div>
-      <h2>…or measure by hand</h2>
-      <div class="type-grid">
-        ${Object.entries(TYPES).map(([k, t]) => `<button class="type-card" data-type="${k}"><span>${t.icon}</span>${t.label}</button>`).join('')}
+      <div class="hero">
+        <h2>Get a cover that fits</h2>
+        <p>Scan or measure your sofa, dining table or chair. We work out every size — including chaises, extensions and odd shapes — and show your cover on it in 3D.</p>
+        <button class="btn primary big scan-btn" data-a="scan">📷 Scan my furniture</button>
+        <div class="hero-row">
+          <label class="btn">⬆️ Upload scan, photo or video<input type="file" accept="${ANY_ACCEPT}" multiple hidden data-anyfile></label>
+          <button class="btn" data-a="manual">⌨️ Type sizes</button>
+        </div>
+        <button class="linkish" data-a="sample">See how it works — try a sample scan</button>
       </div>
       ${state.type ? `<button class="btn" data-a="resume">Continue your ${TYPES[state.type].label.toLowerCase()} →</button>` : ''}
-      <div class="how">
-        <h3>How measuring works</h3>
+      <details class="how">
+        <summary>Ways to measure</summary>
         <ol>
-          <li><b>3D scan</b> (iPhone Pro with LiDAR): most complete — captures shape, chaise and extensions. Typically within 1–2 cm.</li>
-          <li><b>AR tape</b> (Android Chrome): point your camera, tap two points. Each size is measured 3× and we keep the middle value.</li>
-          <li><b>Photo + A4 sheet</b> (any phone, incl. iPhone): tape an A4/Letter sheet to the furniture, take a photo, tap the ends. The app shows how accurate each photo is.</li>
-          <li><b>Tape measure</b>: type in what you measured — always the most accurate.</li>
+          <li><b>3D scan</b> — iPhone Pro (LiDAR) in our scan app, or upload a scan from Polycam, 3d Scanner App, Scaniverse, KIRI, Luma… Captures the whole shape incl. chaise and extensions.</li>
+          <li><b>AR camera tape</b> — point and tap the ends of each size (Android Chrome; on iPhone inside our scan app).</li>
+          <li><b>Video walk-around</b> — any phone. Put a Letter/A4 sheet on the furniture, film 20–60 s; we pick the sharpest frames and you tap the ends.</li>
+          <li><b>Photos</b> — any phone, one photo per size with the sheet in view.</li>
+          <li><b>Tape measure</b> — type the sizes in. You can always correct any size by hand.</li>
         </ol>
-        <p class="muted">${isIOS ? 'On iPhone, use Photo mode or a tape measure (Safari does not support web AR).' : ''}</p>
-      </div>
+      </details>
     </section>`;
-  app.querySelectorAll('[data-type]').forEach((b) => b.addEventListener('click', () => {
-    if (state.type !== b.dataset.type || !state.dims) { startType(b.dataset.type); state.scan = null; save(); }
+  app.querySelector('[data-a=scan]').addEventListener('click', () => {
+    // with the iPhone scan app live, Scan opens the camera straight away (LiDAR on Pro models)
+    if (isIOS && STORE.appClipURL) { location.href = appLink(state.type || 'sofa'); return; }
+    openSheet();
+  });
+  app.querySelector('[data-a=manual]').addEventListener('click', async () => {
+    const type = await chooseType();
+    if (!type) return;
+    useType(type);
     renderMeasure(true);
-  }));
+  });
   app.querySelector('[data-a=resume]')?.addEventListener('click', () => renderMeasure(true));
   app.querySelector('[data-a=sample]').addEventListener('click', async (e) => {
     e.target.disabled = true; e.target.textContent = 'Loading sample…';
@@ -121,16 +133,124 @@ function renderHome() {
       openScan({ buffer: await res.arrayBuffer(), name: 'sample-sectional.ply' });
     } catch (err) { alert(`Could not load the sample: ${err.message}`); renderHome(); }
   });
-  app.querySelector('[data-scanfile]').addEventListener('change', async (e) => {
-    const f = e.target.files[0];
-    if (!f) return;
-    if (f.size > 200 * 1024 * 1024) { alert('That file is too large (max 200 MB).'); return; }
-    openScan({ buffer: await f.arrayBuffer(), name: f.name });
+  app.querySelector('[data-anyfile]').addEventListener('change', (e) => handleFiles([...e.target.files]));
+}
+
+function appLink(type) {
+  const u = new URL(STORE.appClipURL, location.href);
+  u.searchParams.set('type', type);
+  return u.toString();
+}
+
+function useType(type) {
+  if (state.type !== type || !state.dims) { startType(type); state.scan = null; save(); }
+}
+
+/** Small picker: which furniture? Resolves to a type key or null. */
+function chooseType(title = 'What are you measuring?') {
+  return new Promise((resolve) => {
+    const el = document.createElement('div');
+    el.className = 'sheet-back';
+    el.innerHTML = `<div class="sheet" role="dialog" aria-label="${h(title)}"><h3>${h(title)}</h3>
+      <div class="type-grid">${Object.entries(TYPES).map(([k, t]) => `<button class="type-card" data-pick="${k}"><span>${t.icon}</span>${t.label}</button>`).join('')}</div>
+      <button class="btn ghost" data-pick="">Cancel</button></div>`;
+    document.body.appendChild(el);
+    el.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-pick]');
+      if (!b && e.target !== el) return;
+      el.remove();
+      resolve(b?.dataset.pick || null);
+    });
   });
 }
 
+/** The Scan chooser: furniture + method, best method for this phone first. */
+function openSheet(pre = {}) {
+  let type = pre.type || state.type || 'sofa';
+  const methods = [];
+  if (isIOS && STORE.appClipURL) methods.push({ id: 'app', icon: '📱', title: '3D scan with the camera', sub: 'Opens the camera — Pro iPhones scan in 3D (LiDAR), others measure with AR. Nothing to install.', best: true });
+  if (hasAR) methods.push({ id: 'ar', icon: '📐', title: 'AR camera tape', sub: 'Point the camera and tap the two ends of each size.', best: !methods.length });
+  methods.push({ id: 'video', icon: '🎥', title: 'Video walk-around', sub: 'Put a Letter/A4 sheet on it and film 20–60 s around it. We pick the sharpest frames; you tap the ends.', best: !methods.length });
+  methods.push({ id: 'photo', icon: '📷', title: 'Photos', sub: 'One photo per size, with the sheet in view.' });
+  methods.push({ id: 'upload', icon: '🧊', title: 'Upload a 3D scan', sub: 'From Polycam, 3d Scanner App, Scaniverse, KIRI, Luma… (GLB, OBJ, PLY, USDZ, STL)' });
+  methods.push({ id: 'manual', icon: '⌨️', title: 'Type sizes', sub: 'Measured with a tape measure.' });
+  const el = document.createElement('div');
+  el.className = 'sheet-back';
+  el.innerHTML = `<div class="sheet" role="dialog" aria-label="Scan">
+    <h3>What are you measuring?</h3>
+    <div class="chips">${Object.entries(TYPES).map(([k, t]) => `<button class="chipbtn ${k === type ? 'on' : ''}" data-type="${k}">${t.icon} ${t.label}</button>`).join('')}</div>
+    <h3>How do you want to scan it?</h3>
+    <div class="methods">${methods.map((m) => `<button class="method ${m.best ? 'best' : ''} ${pre.method === m.id ? 'hl' : ''}" data-m="${m.id}">
+      <span class="mi">${m.icon}</span><span><b>${m.title}</b>${m.best ? ' <em>best on this phone</em>' : ''}<small>${m.sub}</small></span></button>`).join('')}</div>
+    <input type="file" accept="video/*" capture="environment" hidden data-in="video">
+    <input type="file" accept="${SCAN_ACCEPT}" hidden data-in="upload">
+    <button class="btn ghost" data-close>Cancel</button>
+  </div>`;
+  document.body.appendChild(el);
+  const close = () => el.remove();
+  el.addEventListener('click', (e) => { if (e.target === el || e.target.closest('[data-close]')) close(); });
+  el.querySelectorAll('[data-type]').forEach((b) => b.addEventListener('click', () => {
+    type = b.dataset.type;
+    el.querySelectorAll('[data-type]').forEach((x) => x.classList.toggle('on', x === b));
+  }));
+  el.querySelectorAll('[data-in]').forEach((inp) => inp.addEventListener('change', () => {
+    const files = [...inp.files];
+    close();
+    if (files.length) handleFiles(files, type);
+  }));
+  el.querySelectorAll('[data-m]').forEach((b) => b.addEventListener('click', () => {
+    const m = b.dataset.m;
+    if (m === 'app') { location.href = appLink(type); return; }
+    if (m === 'video' || m === 'upload') { el.querySelector(`[data-in=${m}]`).click(); return; }
+    close();
+    useType(type);
+    renderMeasure(true);
+    // start measuring the first size straight away
+    if (m === 'ar') app.querySelector('[data-ar]:not([disabled])')?.click();
+    if (m === 'photo') app.querySelector('[data-photo]')?.click();
+  }));
+}
+
+/** Any upload: 3D scan → scan analysis; video → sharp frames; photos → pictures to measure on. */
+async function handleFiles(files, type = null) {
+  if (!files.length) return;
+  const scan = files.find((f) => /\.(ply|glb|gltf|obj|stl|usdz)$/i.test(f.name));
+  if (scan) {
+    if (scan.size > 200 * 1024 * 1024) { alert('That file is too large (max 200 MB).'); return; }
+    openScan({ buffer: await scan.arrayBuffer(), name: scan.name });
+    return;
+  }
+  const video = files.find((f) => f.type.startsWith('video/') || /\.(mov|mp4|m4v|webm|3gp)$/i.test(f.name));
+  const images = files.filter((f) => f.type.startsWith('image/') || /\.(jpe?g|png|heic|webp)$/i.test(f.name));
+  if (!video && !images.length) { alert('Please choose a 3D scan (GLB, OBJ, PLY, USDZ, STL), a video or photos.'); return; }
+  type = type || await chooseType(video ? 'What is in the video?' : 'What is in the photos?');
+  if (!type) return;
+  if (video) {
+    const ov = progressOverlay('Finding the sharpest frames in your video…');
+    try {
+      const { frames } = await extractFrames(video, { count: 12, onProgress: ov.set });
+      if (!frames.length) throw new Error('No sharp frames found — please film again, moving slowly.');
+      media = { kind: 'video', frames };
+    } catch (e) { ov.close(); alert(e.message); return; }
+    ov.close();
+  } else {
+    media = { kind: 'photos', frames: images.map((f) => ({ blob: f, url: URL.createObjectURL(f) })) };
+  }
+  useType(type);
+  renderMeasure(true);
+  toast(`${media.frames.length} picture${media.frames.length > 1 ? 's' : ''} ready — tap “Measure on picture” for each size`);
+}
+
+function progressOverlay(text) {
+  const el = document.createElement('div');
+  el.className = 'sheet-back';
+  el.innerHTML = `<div class="sheet progress"><p>${h(text)}</p><progress max="1" value="0"></progress></div>`;
+  document.body.appendChild(el);
+  return { set: (p) => { el.querySelector('progress').value = p; }, close: () => el.remove() };
+}
+
 function openScan({ buffer, name, scanId = null }) {
-  if (viewer) { viewer.renderer.setAnimationLoop(null); viewer.renderer.dispose(); viewer = null; }
+  disposeViewer();
   renderScan(app, {
     buffer, name, scanId, unit: state.unit,
     onBack: renderHome,
@@ -180,6 +300,9 @@ function renderMeasure(frame = false) {
             <select data-opt="${o.key}">${o.values.map((v) => `<option ${state.opts[o.key] == v ? 'selected' : ''}>${v}</option>`).join('')}</select>
           </label>`).join('')}
         ${scanSummary()}
+        ${media ? `<div class="media-bar"><div class="thumbs">${media.frames.slice(0, 6).map((f) => `<img src="${f.url}" alt="">`).join('')}</div>
+          <p>${media.frames.length} picture${media.frames.length > 1 ? 's' : ''} from your ${media.kind === 'video' ? 'video' : 'photos'} — tap <b>📷 Picture</b> next to a size and mark its two ends on the best picture.</p>
+          <button class="btn ghost sm" data-a="dropmedia">Remove</button></div>` : ''}
         <ol class="dims">
           ${activeDims(state.type, state.opts).map((d) => `
             <li data-key="${d.key}">
@@ -192,7 +315,7 @@ function renderMeasure(frame = false) {
               </div>
               ${d.ar !== null ? `<div class="dim-actions">
                 <button class="btn sm" data-ar="${d.key}" ${hasAR ? '' : 'disabled title="Needs Chrome on an ARCore Android phone"'}>📐 AR tape</button>
-                ${d.photo ? `<button class="btn sm" data-photo="${d.key}">📷 Photo</button>` : ''}
+                ${d.photo ? `<button class="btn sm" data-photo="${d.key}">📷 ${media ? 'Picture' : 'Photo'}</button>` : ''}
               </div>` : ''}
             </li>`).join('')}
         </ol>
@@ -276,6 +399,11 @@ function setMeasured(key, readings, src, rel95) {
 function bindMeasure() {
   const t = TYPES[state.type];
   app.querySelector('[data-a=home]').addEventListener('click', renderHome);
+  app.querySelector('[data-a=dropmedia]')?.addEventListener('click', () => {
+    media.frames.forEach((f) => URL.revokeObjectURL(f.url));
+    media = null;
+    renderMeasure();
+  });
   app.querySelector('[data-a=spin]').addEventListener('click', () => viewer.setAutoRotate(!viewer.controls.autoRotate));
   app.querySelectorAll('[data-t]').forEach((el) => el.addEventListener('change', () => {
     state[el.dataset.t] = el.checked;
@@ -305,7 +433,7 @@ function bindMeasure() {
   }));
   app.querySelectorAll('[data-photo]').forEach((b) => b.addEventListener('click', async () => {
     const d = t.dims.find((x) => x.key === b.dataset.photo);
-    const r = await measurePhoto({ label: d.label, how: d.how, hint: d.photo, unit: state.unit });
+    const r = await measurePhoto({ label: d.label, how: d.how, hint: d.photo, unit: state.unit, frames: media?.frames || null });
     if (r?.length) setMeasured(d.key, r, 'photo');
   }));
   app.querySelectorAll('[data-fabric]').forEach((b) => b.addEventListener('click', () => {
@@ -444,5 +572,9 @@ if (scanParam && /^[a-f0-9]{32}$/.test(scanParam)) {
     const ext = res.headers.get('x-scan-ext') || 'ply';
     openScan({ buffer: await res.arrayBuffer(), name: `scan.${ext}`, scanId: scanParam });
   }).catch((e) => { renderHome(); alert(e.message); });
-} else if (prefilled) renderMeasure(true);
-else renderHome();
+} else if (prefilled) {
+  renderMeasure(true);
+  const m = prefilled.method;
+  if (m === 'photo') app.querySelector('[data-photo]')?.click();
+  if (m === 'video' || m === 'upload') openSheet({ type: prefilled.type, method: m }); // file pickers need a tap
+} else renderHome();

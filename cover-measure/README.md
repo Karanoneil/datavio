@@ -7,11 +7,17 @@ website, a QR code, WhatsApp, or embedded in a mini-app.
 
 ## How customers measure
 
+The home page has **one big "Scan my furniture" button**:
+- **On iPhone, once the App Clip is published** (`appClipURL` in `src/config.js`), it opens the camera straight away. Pro models get a LiDAR 3D scan; other iPhones get AR tape. See `ios-lidar/README.md`.
+- **Until then, or on other phones,** it opens a chooser (sofa, table or chair) with the best method for that phone first: AR tape (Android), video walk-around, photos, uploading a 3D scan, or typing sizes.
+
+A single **Upload** button takes anything: a 3D scan (GLB/OBJ/PLY/USDZ/STL), a video, or photos. Videos are turned into the 12 sharpest frames in the browser, with no upload and no outside service, and the customer marks sizes on them. 3D scans that come in tilted or upside down are levelled automatically by finding the floor. Photo-made scans with no real size, such as KIRI, Luma or photogrammetry, are detected; the customer enters **one** tape size and every other size is scaled from it.
+
 | Method | Phones | What the customer does | Expected accuracy |
 |---|---|---|---|
-| **3D scan** | iPhone 12 Pro or newer **Pro** (LiDAR). Today: free scanner app (Polycam, 3d Scanner App, Scaniverse) → **Upload a 3D scan**. Next: our App Clip (`ios-lidar/`), opened from a link with no install | Walk round the furniture once. Every size is measured, plus the footprint outline, chaise side and size, arms, and L/rounded shapes. A 30-second tape check confirms or corrects all sizes | ±1–2.5 cm on synthetic scans with 1 cm noise. **Not yet validated on real scans** (see PLAN.md §7) |
-| **AR tape** | Android + Chrome (ARCore phones, most mid/high-end) | Point the camera, tap two points. Each size is taken 3×; the app keeps the middle value and asks for another if readings disagree by >2%. | typically ±1–3% at 1–3 m (depends on phone and lighting) |
-| **Photo + A4 sheet** | **All phones, including iPhone** | Tape 1 or 2 A4/Letter sheets flat on the furniture, take one photo, tap the sheet corners and the two ends. Corners snap to the paper edges automatically. | the app **shows its own ± for every photo**; ±0.5–1.6% in tests with 2 sheets / 1 sheet |
+| **3D scan** | iPhone 12 Pro or newer **Pro** (LiDAR): our App Clip (`ios-lidar/`, opened from a link, no install) or any scanner app (Polycam, 3d Scanner App, Scaniverse) → Upload. Photo-based scans (KIRI, Luma) from any phone also work, with one tape size for scale | Walk round the furniture once. Every size is measured, plus the footprint outline, chaise side and size, arms, and L/rounded shapes. A 30-second tape check confirms or corrects all sizes | ±1–2.5 cm on synthetic scans with 1 cm noise. **Not yet validated on real scans** (see PLAN.md §7) |
+| **AR tape** | Android + Chrome (ARCore phones), and every iPhone inside the CoverScan App Clip | Point the camera, tap two points. Each size is taken 3×; the app keeps the middle value and asks for another if readings disagree by >2%. | typically ±1–3% at 1–3 m (depends on phone and lighting) |
+| **Photo or video + A4 sheet** | **All phones, including iPhone** | Tape 1 or 2 A4/Letter sheets flat on the furniture, take one photo, tap the sheet corners and the two ends. Corners snap to the paper edges automatically. | the app **shows its own ± for every photo**; ±0.5–1.6% in tests with 2 sheets / 1 sheet |
 | **Tape measure** | All | Type the numbers in. | best (±0.5 cm) |
 
 Every size is tagged with where it came from (3D scan / AR / photo / tape / *not measured*), and
