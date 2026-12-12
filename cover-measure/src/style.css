@@ -138,3 +138,18 @@ select { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); ba
 .pe-actions .btn.ghost { color: #fff; border-color: #444; }
 
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 10px; z-index: 99; }
+
+/* ---- 3D scan ---- */
+.scan-card { background: linear-gradient(135deg, #eef4ff, #f7f3ec); border: 1px solid var(--line, #e5e7eb); border-radius: 16px; padding: 16px; margin: 12px 0 20px; display: grid; gap: 10px; }
+.scan-card h2 { margin: 0; }
+.scan-card p { margin: 0; }
+.scan-card .btn { text-align: center; }
+details.hint summary, details.adv summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+details.hint p { font-size: .9rem; margin: 6px 0; }
+details.adv { border: 1px dashed var(--line, #e5e7eb); border-radius: 10px; padding: 6px 10px; margin: 8px 0; }
+.tog.hint { font-size: .78rem; opacity: .8; }
+.tape { background: #f8fafc; border: 1px solid var(--line, #e5e7eb); border-radius: 12px; padding: 10px; margin: 12px 0; display: grid; gap: 8px; }
+.tape input, .tape select { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid #cbd5e1; }
+.dim-label.seg { background: #b91c1c; color: #fff; font-size: 11px; padding: 1px 5px; border-radius: 6px; }
+.scan-sum { background: #f0f7ff; border-radius: 12px; padding: 10px 12px; margin: 8px 0 12px; display: grid; gap: 4px; }
+.pad { padding: 24px; }

@@ -86,6 +86,20 @@ export class Viewer {
     if (frame) this.frame();
   }
 
+  /** Show any object (e.g. a customer's scan) with dimension lines. */
+  /** focusDims: frame on the measured furniture (dimension lines), not the whole scan with its floor/room. */
+  showObject(object, annotations, values, unit, labelFor, frame = true, focusDims = false) {
+    if (this.model && this.model !== object) {
+      this.scene.remove(this.model);
+      this.model.traverse((o) => o.geometry?.dispose());
+    }
+    this.model = object;
+    object.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    this.scene.add(object);
+    this.drawDims(annotations, values, unit, labelFor);
+    if (frame) this.frame(focusDims);
+  }
+
   drawDims(annotations, dims, unit, labelFor) {
     for (const c of [...this.dimGroup.children]) {
       this.dimGroup.remove(c);
@@ -113,9 +127,10 @@ export class Viewer {
     this.dimGroup.traverse((o) => { if (o.isCSS2DObject) o.element.style.display = v ? '' : 'none'; });
   }
 
-  frame() {
+  frame(focusDims = false) {
     // include the dimension lines so their labels are never cut off
-    const box = new THREE.Box3().setFromObject(this.model).union(new THREE.Box3().setFromObject(this.dimGroup));
+    const dimBox = new THREE.Box3().setFromObject(this.dimGroup);
+    const box = focusDims && !dimBox.isEmpty() ? dimBox : new THREE.Box3().setFromObject(this.model).union(dimBox);
     const sphere = box.getBoundingSphere(new THREE.Sphere());
     const c = sphere.center, r = sphere.radius * 1.15; // margin for label text
     // fit inside whichever field of view is narrower (portrait phones: the horizontal one)

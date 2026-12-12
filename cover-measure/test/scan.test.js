@@ -88,6 +88,9 @@ test('L-shaped sectional with chaise: outline, sections and sizes', () => {
   near(r.footprint.length, 260, 2.5, 'overall length');
   near(r.footprint.depth, 160, 2.5, 'overall depth incl. chaise');
   assert.equal(r.footprint.shape, 'L-shape', `shape ${r.footprint.shape} (${r.footprint.polygon.length} corners)`);
+  near(r.dims.seatDepth, 67.5, 4, 'seat depth on the main section, not the chaise');
+  near(r.dims.armWidth, 20, 3, 'one-arm piece keeps the real arm width');
+  assert.ok(r.extra.oneArm && Math.abs(r.extra.mainDepth - 95) < 4, 'one arm + main depth reported');
   const segs = r.footprint.segments.map((s) => Math.round(s)).sort((a, b) => a - b);
   for (const want of [65, 90, 95, 160, 170, 260]) {
     assert.ok(segs.some((s) => Math.abs(s - want) <= 3), `outline segment ${want} missing in ${segs}`);
@@ -154,5 +157,21 @@ test('reorientation never mirrors the furniture (determinant +1)', () => {
     const r = analyzeScan({ positions: fakeScan(mesh, { rot }), isPointCloud: true, type: 'chair' });
     const flips = r.frame.ops.filter((o) => o.op !== 'T').length + r.frame.ops.filter((o) => o.op === 'T').length;
     assert.equal(flips % 2, 0, JSON.stringify(r.frame.ops));
+  }
+});
+
+test('sectional scan → chaise layout, side and sizes for the cover model', () => {
+  const mesh = boxes([
+    [[-1.3, 0, -0.475], [1.3, 0.33, 0.475]], [[0.4, 0, 0.475], [1.3, 0.33, 1.125]],
+    [[-1.1, 0.33, -0.2], [1.3, 0.45, 0.475]], [[0.4, 0.33, 0.475], [1.3, 0.45, 1.125]],
+    [[-1.3, 0.33, -0.475], [1.3, 0.85, -0.2]], [[-1.3, 0.33, -0.2], [-1.1, 0.62, 0.475]],
+  ]);
+  for (const rot of [-1.1, 0.4, 2.5]) {
+    const r = analyzeScan({ positions: fakeScan(mesh, { rot, floorSize: 2.6 }), isPointCloud: true, type: 'sofa' });
+    assert.equal(r.extra.layout, 'chaise right', `rot ${rot}`);
+    assert.equal(r.extra.arms, 'left only', `rot ${rot}`);
+    near(r.dims.depth, 95, 2.5, 'regular depth');
+    near(r.dims.chaiseWidth, 90, 2.5, 'chaise width');
+    near(r.dims.chaiseDepth, 160, 2.5, 'chaise length');
   }
 });

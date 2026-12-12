@@ -400,6 +400,9 @@ export function analyzeScan(o) {
   // sofas & chairs: rotate the frame so the backrest is along v = 0 (works for armchairs
   // that are deeper than they are wide)
   if (type !== 'table') ctx = reorient(ctx);
+  // depth profile along the length → finds chaise / extension sections
+  const sections = depthSections(ctx);
+  ctx.sections = sections;
   const res = { sofa: sofaFeatures, table: tableFeatures, chair: chairFeatures }[type](ctx, warnings);
 
   // outline (cm): traced on cell edges, pulled in by half a cell (unbiased), kept inside the
@@ -413,9 +416,6 @@ export function analyzeScan(o) {
   area = Math.abs(area) / 2;
   const fill = area / (ctx.L * ctx.D * 1e4);
   const shape = fill > 0.9 ? 'rectangle' : polygon.length >= 6 && polygon.length <= 8 && fill > 0.45 ? 'L-shape' : fill > 0.72 && fill < 0.86 ? 'rounded / oval' : 'custom';
-
-  // depth profile along the length → finds chaise / extension sections
-  const sections = depthSections(ctx);
 
   return {
     type,
@@ -542,13 +542,33 @@ function sofaFeatures(ctx, warnings) {
   const backH = percentile(stripHeights(ctx, L * 0.15, L * 0.85, 0, D * 0.35), 97);
 
   // seat depth: front edge of the seat → front face of the back cushions, from the points
-  // in the middle 40 % of the length (keeps arms out)
+  // in the middle 40 % of the length (keeps arms out). On a sectional / chaise sofa, use the
+  // middle of the main (shallowest long) section so the chaise does not count as seat depth.
+  let u0 = L * 0.3, u1 = L * 0.7, mainDepth = null, chaise = null;
+  // only a real chaise/extension counts: a long section ≥ 25 cm deeper than another long one
+  const long = (ctx.sections || []).filter((x) => x.lengthCm >= Math.max(40, L * 25));
+  const depths = long.map((x) => x.depthCm);
+  if (long.length > 1 && Math.max(...depths) - Math.min(...depths) >= 25) {
+    const main = long.reduce((a, b) => (b.depthCm < a.depthCm ? b : a));
+    mainDepth = main.depthCm;
+    const deep = long.reduce((a, b) => (b.depthCm > a.depthCm ? b : a));
+    // which end the chaise is at (u = 0 is the left end seen from the front)
+    const mid = (deep.fromCm + deep.lengthCm / 2) / 100;
+    chaise = { side: mid > L / 2 ? 'right' : 'left', width: deep.lengthCm, depth: cm(D) };
+    u0 = (main.fromCm + main.lengthCm * 0.3) / 100; u1 = (main.fromCm + main.lengthCm * 0.7) / 100;
+  }
   const fv = [], bv = [];
   for (let k = 0; k < ctx.local.length / 3; k++) {
     const u = ctx.local[3 * k], h = ctx.local[3 * k + 1], v = ctx.local[3 * k + 2];
-    if (u < L * 0.3 || u > L * 0.7) continue;
+    if (u < u0 || u > u1) continue;
     fv.push(v);
     if (h > seatH + 0.1 && h < seatH + 0.3) bv.push(v);
+  }
+  if (chaise && fv.length > 50) { // refine from points, not 2 cm cells
+    const [a0, a1] = robustSpan(fv); mainDepth = cm(a1 - a0);
+    const cu = [];
+    for (let k = 0; k < ctx.local.length / 3; k++) if (ctx.local[3 * k + 2] > a1 + 0.1) cu.push(ctx.local[3 * k]);
+    if (cu.length > 50) { const [c0, c1] = robustSpan(cu); chaise.width = cm(c1 - c0); }
   }
   const seatDepth = bv.length > 50 ? robustSpan(fv)[1] - robustSpan(bv)[1] : NaN;
   const seatDepths = bv.length > 50 ? [seatDepth] : [];
@@ -565,9 +585,14 @@ function sofaFeatures(ctx, warnings) {
     return { width: Math.max(0, robustSpan(us)[1]), height: percentile(hs, 97) };
   };
   const left = arm(true), right = arm(false);
-  const armW = (left.width + right.width) / 2;
+  // one-arm pieces (chaise ends, sectional modules): use the arm that exists, don't average with 0
+  const oneArm = Math.min(left.width, right.width) < 0.05 && Math.max(left.width, right.width) > 0.08;
+  const armW = oneArm ? Math.max(left.width, right.width) : (left.width + right.width) / 2;
   const armH = Math.max(left.height, right.height);
-  if (Math.abs(left.width - right.width) > 0.06) warnings.push(`Arms differ: left ${cm(left.width)} cm, right ${cm(right.width)} cm wide (one-arm or chaise piece?).`);
+  if (oneArm) warnings.push(`Only one arm found (${left.width > right.width ? 'left' : 'right'}, ${cm(Math.max(left.width, right.width))} cm wide) — armless end on the other side.`);
+  else if (Math.abs(left.width - right.width) > 0.06) warnings.push(`Arms differ: left ${cm(left.width)} cm, right ${cm(right.width)} cm wide.`);
+  if (chaise) warnings.push(`Chaise on the ${chaise.side}: ${chaise.width} cm wide, ${chaise.depth} cm long. The regular part is ${mainDepth} cm deep.`);
+  const armsOpt = !(left.width > 0.05 || right.width > 0.05) ? 'none' : oneArm ? (left.width > right.width ? 'left only' : 'right only') : 'both';
 
   const backVals = stripHeights(ctx, L * 0.15, L * 0.85, 0, D * 0.35);
   const conf = {
@@ -576,14 +601,16 @@ function sofaFeatures(ctx, warnings) {
     armHeight: left.width || right.width ? 'high' : 'medium',
     armWidth: 'medium', // soft rolled arms have no hard edge
     seatDepth: seatDepths.length ? 'medium' : 'low',
+    ...(chaise ? { depth: 'medium', chaiseWidth: 'medium', chaiseDepth: 'high' } : {}),
   };
   return {
     dims: {
-      width: cm(L), depth: cm(D), height: cm(backH), seatHeight: cm(seatH), armHeight: cm(armH),
+      width: cm(L), depth: chaise ? mainDepth : cm(D), height: cm(backH), seatHeight: cm(seatH), armHeight: cm(armH),
       armWidth: cm(armW), seatDepth: cm(seatDepth || D * 0.62),
+      ...(chaise ? { chaiseWidth: chaise.width, chaiseDepth: chaise.depth } : {}),
     },
     confidence: conf,
-    extra: { leftArmWidth: cm(left.width), rightArmWidth: cm(right.width), leftArmHeight: cm(left.height), rightArmHeight: cm(right.height) },
+    extra: { layout: chaise ? `chaise ${chaise.side}` : 'standard', arms: armsOpt, mainDepth, oneArm, leftArmWidth: cm(left.width), rightArmWidth: cm(right.width), leftArmHeight: cm(left.height), rightArmHeight: cm(right.height) },
   };
 }
 

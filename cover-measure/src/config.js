@@ -15,5 +15,8 @@ export const STORE = {
     { id: 'check-sage', name: 'Check – Sage', color: '#c9d3bf', pattern: 'check', accent: '#6d7f5c' },
     { id: 'floral-rose', name: 'Floral – Rose', color: '#f3e6e4', pattern: 'floral', accent: '#b5566b' },
   ],
+  // iPhone LiDAR capture: your App Clip / app link (see ios-lidar/README.md). Leave '' until it is live;
+  // customers can still upload a scan from a free scanner app (3d Scanner App, Polycam, Scaniverse).
+  appClipURL: '',
   defaultRepeatCm: 25, // real-world size of one pattern repeat
 };

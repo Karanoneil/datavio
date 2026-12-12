@@ -75,50 +75,70 @@ function sofa(d, o, mats, covered, tile) {
   const b = new Builder(mats, tile);
   const W = M(d.width), D = M(d.depth), H = M(d.height), SH = M(d.seatHeight);
   const AH = M(Math.max(d.armHeight, d.seatHeight)), AW = M(d.armWidth), SD = M(Math.min(d.seatDepth, d.depth - 8));
+  const arms = o.arms ?? 'both';
+  const hasL = AW > 0.01 && (arms === 'both' || arms === 'left only');
+  const hasR = AW > 0.01 && (arms === 'both' || arms === 'right only');
+  const side = o.layout === 'chaise left' ? -1 : o.layout === 'chaise right' ? 1 : 0; // chaise side
+  const CW = side ? M(Math.min(d.chaiseWidth ?? 90, d.width - 30)) : 0;
+  const Dt = side ? Math.max(D + 0.2, M(d.chaiseDepth ?? 160)) : D; // total footprint depth
   const leg = covered ? 0.02 : 0.1;
-  const zf = D / 2, zb = -D / 2;
+  const zb = -Dt / 2, zf = zb + D, zc = zb + Dt;
   const backT = D - SD;
   const cushT = Math.min(0.14, (SH - leg) * 0.45);
   const up = covered ? 'fabric' : 'upholstery';
   const R = 0.035;
+  const xL = -W / 2 + (hasL ? AW : 0), xR = W / 2 - (hasR ? AW : 0);
+  // chaise seat range (inside its arm, if any) and the regular seat range
+  const cx0 = side > 0 ? W / 2 - CW : xL, cx1 = side > 0 ? xR : -W / 2 + CW;
+  const mx0 = side > 0 ? xL : side < 0 ? -W / 2 + CW : xL, mx1 = side > 0 ? W / 2 - CW : xR;
 
   // base / seat deck
-  b.box(up, [-W / 2 + AW, leg, zb + backT * 0.5], [W / 2 - AW, SH - cushT, zf], 0.015);
-  // seat cushions
-  const n = o.cushions, cw = (W - 2 * AW) / n;
+  b.box(up, [xL, leg, zb + backT * 0.5], [xR, SH - cushT, zf], 0.015);
+  if (side) b.box(up, [cx0, leg, zf - 0.05], [cx1, SH - cushT, zc], 0.015);
+  // seat cushions: n on the regular part, one long chaise cushion
+  const n = o.cushions, cw = (mx1 - mx0) / n;
   for (let i = 0; i < n; i++) {
-    const x0 = -W / 2 + AW + i * cw;
+    const x0 = mx0 + i * cw;
     b.box(up, [x0 + 0.004, SH - cushT, zb + backT], [x0 + cw - 0.004, SH, zf + 0.01], 0.04);
   }
+  if (side) b.box(up, [cx0 + 0.004, SH - cushT, zb + backT], [cx1 - 0.004, SH, zc + 0.01], 0.04);
   // back frame (full width, behind arms) + back cushions
   b.box(up, [-W / 2, leg, zb], [W / 2, H, zb + backT * 0.5], R);
-  const bcT = backT * 0.5;
-  for (let i = 0; i < n; i++) {
-    const x0 = -W / 2 + AW + i * cw;
-    b.box(up, [x0 + 0.004, SH, zb + backT * 0.5], [x0 + cw - 0.004, H - 0.03, zb + backT * 0.5 + bcT], 0.05);
+  const bcT = backT * 0.5, nb = n + (side ? 1 : 0), bw = (xR - xL) / nb;
+  for (let i = 0; i < nb; i++) {
+    const x0 = xL + i * bw;
+    b.box(up, [x0 + 0.004, SH, zb + backT * 0.5], [x0 + bw - 0.004, H - 0.03, zb + backT * 0.5 + bcT], 0.05);
   }
-  // arms
-  if (AW > 0.01) {
-    b.box(up, [-W / 2, leg, zb + backT * 0.3], [-W / 2 + AW, AH, zf], R);
-    b.box(up, [W / 2 - AW, leg, zb + backT * 0.3], [W / 2, AH, zf], R);
-  }
+  // arms (an arm on the chaise side runs the full chaise length)
+  if (hasL) b.box(up, [-W / 2, leg, zb + backT * 0.3], [-W / 2 + AW, AH, side < 0 ? zc : zf], R);
+  if (hasR) b.box(up, [W / 2 - AW, leg, zb + backT * 0.3], [W / 2, AH, side > 0 ? zc : zf], R);
   if (covered) {
-    // pleat-free skirt to the floor hiding the legs
-    const g = skirtGeometry('rectangle', W + 0.012, D + 0.012, leg + 0.12, 0.008, 0.0);
-    b.add(g, 'fabric');
+    // pleat-free skirt to the floor hiding the legs (+ one round the chaise)
+    b.add(skirtGeometry('rectangle', W + 0.012, D + 0.012, leg + 0.12, 0.008, 0.0).translate(0, 0, (zb + zf) / 2), 'fabric');
+    if (side) {
+      const x0 = side > 0 ? W / 2 - CW : -W / 2, x1 = side > 0 ? W / 2 : -W / 2 + CW;
+      b.add(skirtGeometry('rectangle', CW + 0.012, zc - zf + 0.05, leg + 0.12, 0.008, 0.0).translate((x0 + x1) / 2, 0, (zf - 0.05 + zc) / 2), 'fabric');
+    }
   } else {
-    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    const legsAt = [[-1, zb], [1, zb], [-1, zf], [1, zf]].map(([sx, z]) => [sx * (W / 2 - 0.05), z + (z === zb ? 0.05 : -0.05)]);
+    if (side) legsAt.push([side * (W / 2 - 0.05), zc - 0.05], [side * (W / 2 - CW + 0.05), zc - 0.05]);
+    for (const [x, z] of legsAt) {
       const g = new THREE.CylinderGeometry(0.018, 0.014, leg, 16);
-      g.translate(sx * (W / 2 - 0.05), leg / 2, sz * (D / 2 - 0.05));
+      g.translate(x, leg / 2, z);
       b.add(g, 'wood');
     }
   }
-  const o2 = 0.12;
-  b.dim('width', [-W / 2, 0, zf + o2], [W / 2, 0, zf + o2], [0, 0, 0]);
-  b.dim('depth', [W / 2 + o2, 0, zb], [W / 2 + o2, 0, zf], [0, 0, 0]);
-  b.dim('height', [-W / 2 - o2, 0, zb], [-W / 2 - o2, H, zb], [0, 0, 0]);
-  b.dim('seatHeight', [0, 0, zf + 0.03], [0, SH, zf + 0.03], [0, 0, 0]);
-  if (AW > 0.01) b.dim('armHeight', [W / 2 + 0.02, 0, zf + 0.02], [W / 2 + 0.02, AH, zf + 0.02], [0, 0, 0]);
+  const o2 = 0.12, dx = side > 0 ? -1 : 1; // regular depth is drawn on the non-chaise side
+  b.dim('width', [-W / 2, 0, zc + o2], [W / 2, 0, zc + o2], [0, 0, 0]);
+  b.dim('depth', [dx * (W / 2 + o2), 0, zb], [dx * (W / 2 + o2), 0, zf], [0, 0, 0]);
+  b.dim('height', [-dx * (W / 2 + o2), 0, zb], [-dx * (W / 2 + o2), H, zb], [0, 0, 0]);
+  b.dim('seatHeight', [(mx0 + mx1) / 2, 0, zf + 0.03], [(mx0 + mx1) / 2, SH, zf + 0.03], [0, 0, 0]);
+  if (hasL || hasR) { const ax = hasR ? 1 : -1; b.dim('armHeight', [ax * (W / 2 + 0.02), 0, zb + backT * 0.3], [ax * (W / 2 + 0.02), AH, zb + backT * 0.3], [0, 0, 0]); }
+  if (side) {
+    b.dim('chaiseDepth', [side * (W / 2 + o2), 0, zb], [side * (W / 2 + o2), 0, zc], [0, 0, 0]);
+    const x0 = side > 0 ? W / 2 - CW : -W / 2;
+    b.dim('chaiseWidth', [x0, SH + 0.02, zc + 0.03], [x0 + CW, SH + 0.02, zc + 0.03], [0, 0, 0]);
+  }
   return b;
 }
 

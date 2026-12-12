@@ -14,7 +14,7 @@ export const TYPES = {
         how: 'Outside of left arm to outside of right arm, at the widest point.',
         photo: 'Front photo. Tape the sheet(s) flat on the front of the seat base.' },
       { key: 'depth', label: 'Overall depth', ar: 'horizontal', def: 90, min: 50, max: 200,
-        how: 'Front of the arm to the back of the sofa, at the widest point.',
+        how: 'Front of the arm to the back of the sofa. On a chaise/sectional: the regular part, not the chaise.',
         photo: 'Side photo. Tape the sheet(s) flat on the outside of an arm.' },
       { key: 'height', label: 'Back height', ar: 'vertical', def: 85, min: 40, max: 140,
         how: 'Floor to the top of the backrest.',
@@ -31,12 +31,24 @@ export const TYPES = {
       { key: 'seatDepth', label: 'Seat depth', ar: 'horizontal', def: 58, min: 30, max: 150,
         how: 'Front edge of the seat to where it meets the backrest.',
         photo: 'Side photo, sheet on the outside of the arm.' },
+      { key: 'chaiseWidth', label: 'Chaise width', ar: 'horizontal', def: 90, min: 50, max: 200, when: (o) => !!o.layout && o.layout !== 'standard',
+        how: 'Side to side across the chaise (the long seat), outside edge to where it meets the main seat.',
+        photo: 'Front photo, sheet on the chaise front.' },
+      { key: 'chaiseDepth', label: 'Chaise length', ar: 'horizontal', def: 160, min: 100, max: 240, when: (o) => !!o.layout && o.layout !== 'standard',
+        how: 'Back of the sofa to the front end of the chaise.',
+        photo: 'Side photo, sheet on the outside of the chaise.' },
     ],
     options: [
+      { key: 'layout', label: 'Shape', type: 'select', values: ['standard', 'chaise right', 'chaise left'], def: 'standard' },
+      { key: 'arms', label: 'Arms', type: 'select', values: ['both', 'left only', 'right only', 'none'], def: 'both' },
       { key: 'cushions', label: 'Seat cushions', type: 'select', values: [1, 2, 3, 4], def: 3 },
     ],
-    check(d) {
+    check(d, o = {}) {
       const w = [];
+      if (o.layout && o.layout !== 'standard') {
+        if (d.chaiseDepth < d.depth + 20) w.push('Chaise length should be clearly longer than the sofa depth.');
+        if (d.chaiseWidth > d.width - 40) w.push('Chaise width is almost the whole sofa width — please re-check.');
+      }
       if (d.seatHeight >= d.height) w.push('Seat height should be lower than back height.');
       if (d.armHeight > d.height + 5) w.push('Arm height is above the backrest — please re-check.');
       if (d.armHeight < d.seatHeight - 2) w.push('Arm height is below seat height — set them equal if armless.');
@@ -119,9 +131,19 @@ export function defaults(type) {
   return { dims, opts };
 }
 
-export function rangeWarnings(type, dims) {
+/** The dimensions that apply to these options (e.g. chaise sizes only for chaise sofas). */
+export function activeDims(type, opts = {}) {
+  return TYPES[type].dims.filter((d) => !d.when || d.when(opts));
+}
+
+/** Number of arms for the sofa `arms` option. */
+export function armCount(o = {}) {
+  return { both: 2, 'left only': 1, 'right only': 1, none: 0 }[o.arms ?? 'both'] ?? 2;
+}
+
+export function rangeWarnings(type, dims, opts = {}) {
   const w = [];
-  for (const d of TYPES[type].dims) {
+  for (const d of activeDims(type, opts)) {
     const v = dims[d.key];
     if (v == null || Number.isNaN(v)) w.push(`${d.label} is missing.`);
     else if (v < d.min || v > d.max) w.push(`${d.label} (${v} cm) is outside the usual ${d.min}–${d.max} cm.`);
@@ -142,20 +164,23 @@ export function coverSpec(type, d, o) {
   const e = EASE_CM;
   let finished = {}, areaCm2 = 0;
   if (type === 'sofa') {
-    const arm = d.armWidth;
+    const arm = d.armWidth, nArms = armCount(o);
+    const chaise = o.layout && o.layout !== 'standard';
     finished = {
       'Outer width': d.width + e, 'Outer depth': d.depth + e, 'Back height': d.height + e / 2,
       'Seat height': d.seatHeight, 'Arm height': d.armHeight + e / 2,
-      'Seat deck width': d.width - 2 * arm + e, 'Seat depth': d.seatDepth + e,
+      'Seat deck width': d.width - nArms * arm + e, 'Seat depth': d.seatDepth + e,
     };
+    if (chaise) Object.assign(finished, { [`Chaise (${o.layout.split(' ')[1]}) width`]: d.chaiseWidth + e, 'Chaise length': d.chaiseDepth + e });
     const backT = d.depth - d.seatDepth;
     areaCm2 =
       d.width * d.height * 2 + // front-of-back + outside back
       d.width * d.seatDepth + // seat deck
       d.width * d.seatHeight + // front skirt
-      2 * (d.depth * d.armHeight * 2 + arm * d.depth) + // arms: inside/outside + top
+      nArms * (d.depth * d.armHeight * 2 + arm * d.depth) + // arms: inside/outside + top
+      (chaise ? d.chaiseWidth * (d.chaiseDepth - d.depth) * 1.4 + (d.chaiseWidth + 2 * (d.chaiseDepth - d.depth)) * d.seatHeight : 0) + // chaise top, cushion, front + sides
       2 * backT * (d.height - d.armHeight) + // back sides above the arms
-      o.cushions * ((d.width - 2 * arm) / o.cushions) * d.seatDepth * 0.4; // cushion boxing
+      (d.width - nArms * arm) * d.seatDepth * 0.4; // cushion boxing
   } else if (type === 'table') {
     const L = Math.max(d.length, d.width), W = Math.min(d.length, d.width);
     const drop = d.drop + d.thickness;

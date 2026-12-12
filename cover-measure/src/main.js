@@ -1,19 +1,27 @@
 import './style.css';
 import { STORE } from './config.js';
-import { TYPES, defaults, rangeWarnings, coverSpec, EASE_CM } from './furniture.js';
+import { TYPES, defaults, rangeWarnings, coverSpec, EASE_CM, activeDims } from './furniture.js';
 import { combineReadings, fmt, CM_PER_IN } from './geometry.js';
 import { fabricCanvas, setFabric } from './models.js';
 import { Viewer } from './viewer.js';
 import { arSupported, measureAR } from './ar-measure.js';
 import { measurePhoto } from './photo-measure.js';
+import { renderScan } from './scan/scan-ui.js';
 
 const app = document.getElementById('app');
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const SRC_LABEL = { default: 'not measured', manual: 'tape', ar: 'AR', photo: 'photo', lidar: 'LiDAR' };
+const SRC_LABEL = { default: 'not measured', manual: 'tape', ar: 'AR', photo: 'photo', lidar: 'LiDAR', scan: '3D scan' };
+const SCAN_ACCEPT = '.ply,.glb,.gltf,.obj,.stl,.usdz';
 
 // ---------------------------------------------------------------- state
 const saved = JSON.parse(localStorage.getItem('coverfit') || 'null');
 let state = saved || { type: null, unit: 'cm', fabricId: STORE.fabrics[0].id, repeatCm: STORE.defaultRepeatCm, covered: true, showDims: true };
+// older saved sessions: add any sizes/options introduced since (e.g. chaise sizes)
+if (state.type && TYPES[state.type] && state.dims) {
+  const def = defaults(state.type);
+  state.opts = { ...def.opts, ...state.opts };
+  for (const [k, v] of Object.entries(def.dims)) if (!(k in state.dims)) { state.dims[k] = v; state.sources[k] = { src: 'default' }; }
+}
 let customFabric = null; // uploaded image (not persisted)
 let viewer = null;
 let hasAR = false;
@@ -60,8 +68,10 @@ function sourceChip(key) {
   const extra = s.readings?.length > 1
     ? ` · ${s.readings.length}× ±${((s.spread ?? 0) * 50).toFixed(1)}%`
     : s.rel95 != null ? ` · ±${(s.rel95 * 100).toFixed(1)}%` : '';
-  const cls = s.src === 'default' ? 'chip warn' : s.confident === false ? 'chip warn' : 'chip ok';
-  return `<span class="${cls}">${SRC_LABEL[s.src]}${extra}</span>`;
+  const low = s.src === 'scan' && s.conf === 'low';
+  const cls = s.src === 'default' || s.confident === false || low ? 'chip warn' : 'chip ok';
+  const tag = s.src === 'scan' ? (low ? ' · please check' : s.conf === 'medium' ? ' · check' : ' ✓') : '';
+  return `<span class="${cls}">${SRC_LABEL[s.src]}${tag}${extra}</span>`;
 }
 
 // ---------------------------------------------------------------- screens
@@ -70,7 +80,18 @@ function renderHome() {
   app.innerHTML = `
     <section class="home">
       <header class="brand"><img src="/icon.svg" alt="" width="40" height="40"><div><h1>${h(STORE.name)}</h1><p>${h(STORE.tagline)}</p></div></header>
-      <h2>What would you like a cover for?</h2>
+      <div class="scan-card">
+        <h2>📱 Scan your furniture</h2>
+        <p>Walk around it with your phone for ~30 seconds. We measure length, depth, height, arms, chaise and odd shapes automatically.</p>
+        ${STORE.appClipURL ? `<a class="btn primary big" href="${h(STORE.appClipURL)}">Start iPhone scan</a>` : ''}
+        <label class="btn ${STORE.appClipURL ? '' : 'primary big'}">Upload a 3D scan<input type="file" accept="${SCAN_ACCEPT}" hidden data-scanfile></label>
+        <details class="hint"><summary>No scanner app?</summary>
+          <p>On an iPhone 12 Pro or newer Pro model (LiDAR), the free <b>3d Scanner App</b>, <b>Polycam</b> or <b>Scaniverse</b> work well: scan in LiDAR mode, export as <b>GLB, OBJ, PLY or USDZ</b>, then upload it here.</p>
+          <p>Tips: clear cushions/throws off the furniture you don't want covered, keep 1–2 m away, walk all the way round, and include some floor.</p>
+          <p>No LiDAR? Pick your furniture below and use photo or tape measuring instead.</p>
+        </details>
+      </div>
+      <h2>…or measure by hand</h2>
       <div class="type-grid">
         ${Object.entries(TYPES).map(([k, t]) => `<button class="type-card" data-type="${k}"><span>${t.icon}</span>${t.label}</button>`).join('')}
       </div>
@@ -78,6 +99,7 @@ function renderHome() {
       <div class="how">
         <h3>How measuring works</h3>
         <ol>
+          <li><b>3D scan</b> (iPhone Pro with LiDAR): most complete — captures shape, chaise and extensions. Typically within 1–2 cm.</li>
           <li><b>AR tape</b> (Android Chrome): point your camera, tap two points. Each size is measured 3× and we keep the middle value.</li>
           <li><b>Photo + A4 sheet</b> (any phone, incl. iPhone): tape an A4/Letter sheet to the furniture, take a photo, tap the ends. The app shows how accurate each photo is.</li>
           <li><b>Tape measure</b>: type in what you measured — always the most accurate.</li>
@@ -86,10 +108,41 @@ function renderHome() {
       </div>
     </section>`;
   app.querySelectorAll('[data-type]').forEach((b) => b.addEventListener('click', () => {
-    if (state.type !== b.dataset.type || !state.dims) startType(b.dataset.type);
+    if (state.type !== b.dataset.type || !state.dims) { startType(b.dataset.type); state.scan = null; save(); }
     renderMeasure(true);
   }));
   app.querySelector('[data-a=resume]')?.addEventListener('click', () => renderMeasure(true));
+  app.querySelector('[data-scanfile]').addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    if (f.size > 200 * 1024 * 1024) { alert('That file is too large (max 200 MB).'); return; }
+    openScan({ buffer: await f.arrayBuffer(), name: f.name });
+  });
+}
+
+function openScan({ buffer, name, scanId = null }) {
+  if (viewer) { viewer.renderer.setAnimationLoop(null); viewer.renderer.dispose(); viewer = null; }
+  renderScan(app, {
+    buffer, name, scanId, unit: state.unit,
+    onBack: renderHome,
+    onUse: async (r) => {
+      startType(r.type);
+      for (const [k, v] of Object.entries(r.dims)) if (k in state.dims) state.dims[k] = Math.round(v * 10) / 10;
+      for (const [k, v] of Object.entries(r.sources)) if (k in state.sources) state.sources[k] = v;
+      state.scan = r.scan;
+      if (r.type === 'table' && r.scan.extra?.shape) state.opts.shape = r.scan.extra.shape;
+      if (r.type === 'sofa' && r.scan.extra?.layout) state.opts.layout = r.scan.extra.layout;
+      if (r.type === 'sofa' && r.scan.extra?.arms) state.opts.arms = r.scan.extra.arms;
+      save();
+      renderMeasure(true);
+      if (r.furniturePly && !state.scan.id) {
+        try {
+          const res = await fetch('/api/scans', { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-source': 'web', 'x-filename': 'furniture.ply' }, body: r.furniturePly });
+          if (res.ok) { state.scan.id = (await res.json()).id; save(); }
+        } catch { /* offline / local dev: order still works without the link */ }
+      }
+    },
+  });
 }
 
 function renderMeasure(frame = false) {
@@ -117,8 +170,9 @@ function renderMeasure(frame = false) {
           <label class="opt">${o.label}
             <select data-opt="${o.key}">${o.values.map((v) => `<option ${state.opts[o.key] == v ? 'selected' : ''}>${v}</option>`).join('')}</select>
           </label>`).join('')}
+        ${scanSummary()}
         <ol class="dims">
-          ${t.dims.map((d) => `
+          ${activeDims(state.type, state.opts).map((d) => `
             <li data-key="${d.key}">
               <div class="dim-top">
                 <div><b>${d.label}</b> ${sourceChip(d.key)}<div class="how-to">${h(d.how)}</div></div>
@@ -170,8 +224,8 @@ function refresh(frame = false) {
     tileM: state.repeatCm / 100, labelFor,
   }, frame);
   viewer.setDimsVisible(state.showDims);
-  const warn = [...rangeWarnings(state.type, state.dims), ...t.check(state.dims, state.opts)];
-  const notMeasured = t.dims.filter((d) => state.sources[d.key].src === 'default').map((d) => d.label);
+  const warn = [...rangeWarnings(state.type, state.dims, state.opts), ...t.check(state.dims, state.opts)];
+  const notMeasured = activeDims(state.type, state.opts).filter((d) => state.sources[d.key].src === 'default').map((d) => d.label);
   app.querySelector('.warnings').innerHTML =
     (notMeasured.length ? `<div class="note">Still using example values for: <b>${notMeasured.join(', ')}</b>.</div>` : '') +
     warn.map((w) => `<div class="note warn">⚠️ ${h(w)}</div>`).join('');
@@ -221,7 +275,8 @@ function bindMeasure() {
   }));
   app.querySelectorAll('[data-unit]').forEach((b) => b.addEventListener('click', () => { state.unit = b.dataset.unit; renderMeasure(); }));
   app.querySelectorAll('[data-opt]').forEach((s) => s.addEventListener('change', () => {
-    const v = s.value; state.opts[s.dataset.opt] = isNaN(+v) ? v : +v; refresh(true);
+    const v = s.value; state.opts[s.dataset.opt] = isNaN(+v) ? v : +v;
+    if (s.dataset.opt === 'layout') renderMeasure(true); else refresh(true); // layout changes which sizes are asked for
   }));
   app.querySelectorAll('[data-dim]').forEach((inp) => inp.addEventListener('change', () => {
     const v = parseFloat(inp.value);
@@ -275,6 +330,20 @@ function bindMeasure() {
   app.querySelector('[data-a=room]').addEventListener('click', viewInRoom);
 }
 
+function scanSummary() {
+  const sc = state.scan;
+  if (!sc) return '';
+  const u = (cm) => fmt(cm, state.unit);
+  const shapeName = { rectangle: 'Rectangular', 'L-shape': 'L-shaped / sectional', 'rounded / oval': 'Rounded / oval', custom: 'Custom shape' }[sc.shape] || sc.shape;
+  return `<div class="scan-sum">
+    <b>From your 3D scan:</b> ${h(shapeName)} footprint
+    ${sc.shape !== 'rectangle' && sc.segments?.length ? `<div class="small">Outline sides: ${sc.segments.map(u).join(' · ')}</div>` : ''}
+    ${sc.sections?.length > 1 ? `<div class="small">Depth sections: ${sc.sections.map((x) => `${u(x.lengthCm)} long × ${u(x.depthCm)} deep`).join(', ')}</div>` : ''}
+    ${(sc.warnings || []).map((w) => `<div class="note warn small">⚠️ ${h(w)}</div>`).join('')}
+    <div class="small muted">Edit any size below if your tape says otherwise — your number wins.</div>
+  </div>`;
+}
+
 // ---------------------------------------------------------------- output
 function orderRef() {
   if (!state.ref) { state.ref = 'CF-' + Math.random().toString(36).slice(2, 7).toUpperCase(); save(); }
@@ -289,7 +358,7 @@ function orderText() {
     `Item: ${t.label} (${t.options.map((o) => `${o.label}: ${state.opts[o.key]}`).join(', ')})`,
     `Fabric: ${state.fabricId === 'custom' ? 'customer upload (attach photo)' : fabric().name}`,
     '', 'Measured:',
-    ...t.dims.map((d) => {
+    ...activeDims(state.type, state.opts).map((d) => {
       const s = state.sources[d.key];
       const q = s.readings?.length > 1 ? `, ${s.readings.length} readings` : '';
       const acc = s.rel95 != null ? `, ±${(s.rel95 * 100).toFixed(1)}%` : '';
@@ -299,7 +368,15 @@ function orderText() {
     ...Object.entries(spec.finished).map(([k, v]) => `• ${k}: ${typeof v === 'number' ? fmt(v, 'cm') : v + ' cm'}`),
     `Fabric estimate: ${spec.fabricMetres} m`,
   ];
-  const unmeasured = t.dims.filter((d) => state.sources[d.key].src === 'default');
+  const sc = state.scan;
+  if (sc) {
+    lines.push('', `3D scan: ${sc.shape} footprint`);
+    if (sc.segments?.length && sc.shape !== 'rectangle') lines.push(`Outline sides (cm, clockwise from back-left): ${sc.segments.join(', ')}`);
+    if (sc.sections?.length > 1) lines.push(`Depth sections: ${sc.sections.map((x) => `${x.lengthCm}×${x.depthCm} cm`).join(', ')}`);
+    if (sc.id) lines.push(`Review the scan: ${location.origin}/?scan=${sc.id}`);
+    for (const w of sc.warnings || []) lines.push(`Note: ${w}`);
+  }
+  const unmeasured = activeDims(state.type, state.opts).filter((d) => state.sources[d.key].src === 'default');
   if (unmeasured.length) lines.push('', `⚠️ Not measured (example values): ${unmeasured.map((d) => d.label).join(', ')}`);
   return lines.join('\n');
 }
@@ -350,5 +427,13 @@ arSupported().then((ok) => {
   hasAR = ok;
   app.querySelectorAll('[data-ar]').forEach((b) => { b.disabled = !ok; });
 });
-if (prefilled) renderMeasure(true);
+const scanParam = new URLSearchParams(location.search).get('scan');
+if (scanParam && /^[a-f0-9]{32}$/.test(scanParam)) {
+  app.innerHTML = '<p class="muted pad">Loading scan…</p>';
+  fetch(`/api/scans/${scanParam}`).then(async (res) => {
+    if (!res.ok) throw new Error(res.status === 404 ? 'This scan link has expired or is wrong.' : `Server error ${res.status}`);
+    const ext = res.headers.get('x-scan-ext') || 'ply';
+    openScan({ buffer: await res.arrayBuffer(), name: `scan.${ext}`, scanId: scanParam });
+  }).catch((e) => { renderHome(); alert(e.message); });
+} else if (prefilled) renderMeasure(true);
 else renderHome();

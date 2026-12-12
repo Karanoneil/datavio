@@ -28,3 +28,17 @@ test('sofa checks catch impossible input', () => {
   const w = TYPES.sofa.check({ ...dims, seatHeight: 90 }, opts);
   assert.ok(w.some((m) => m.includes('Seat height')));
 });
+
+test('chaise sofa: extra sizes only when the layout has a chaise; model builds', async () => {
+  const { activeDims, coverSpec, defaults } = await import('../src/furniture.js');
+  const { buildModel, makeMaterials } = await import('../src/models.js');
+  const { dims, opts } = defaults('sofa');
+  assert.ok(!activeDims('sofa', opts).some((d) => d.key === 'chaiseWidth'));
+  const o = { ...opts, layout: 'chaise left', arms: 'right only' };
+  assert.ok(activeDims('sofa', o).some((d) => d.key === 'chaiseDepth'));
+  const spec = coverSpec('sofa', dims, o);
+  assert.ok(spec.finished['Chaise length'] > 160 && spec.fabricMetres > coverSpec('sofa', dims, opts).fabricMetres);
+  const { group } = buildModel('sofa', dims, o, makeMaterials(), true);
+  const box = new (await import('three')).Box3().setFromObject(group);
+  assert.ok(Math.abs(box.max.z - box.min.z - 1.6) < 0.03, `footprint depth ${box.max.z - box.min.z}`);
+});
