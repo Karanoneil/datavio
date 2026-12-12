@@ -1,0 +1,19 @@
+{
+  "name": "cover-measure",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Measure sofas, tables and chairs with a phone and preview the fitted cover in 3D",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview --host",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "vite": "^8.4.2"
+  }
+}
