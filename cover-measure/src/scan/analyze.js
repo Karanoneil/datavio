@@ -174,7 +174,11 @@ function segment(pts, floorY, wallHeight, sigma) {
     a.push(i);
   }
   // isolated specks (noise) never join the furniture
-  for (const [k, a] of vox) if (a.length < 4) vox.delete(k);
+  // (threshold follows the scan's density: a thinned export has only a few points per voxel
+  // even on real surfaces, so a fixed cut-off would delete half the furniture)
+  const sizes = [...vox.values()].map((a) => a.length);
+  const minPts = Math.max(1, Math.min(4, Math.round(median(sizes) * 0.3)));
+  for (const [k, a] of vox) if (a.length < minPts) vox.delete(k);
   const seen = new Set(), pieces = [];
   for (const start of vox.keys()) {
     if (seen.has(start)) continue;
@@ -385,6 +389,27 @@ export function analyzeScan(o) {
     cnt[c]++;
     if (h > H[c]) H[c] = h;
   });
+  // sparse scans (few points per 2 cm cell, e.g. thinned exports): a cell's top is easily
+  // missed, so take the highest point within ±1 cell. Dense scans are left untouched.
+  {
+    const filled = [];
+    for (let c = 0; c < nu * nv; c++) if (cnt[c] > 0) filled.push(cnt[c]);
+    const density = median(filled);
+    if (density < 2) warnings.push('This scan is very sparse — export it at higher density/quality if you can; sizes may be less accurate.');
+    if (density < 6) {
+      const H2 = Float32Array.from(H);
+      for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
+        if (!cnt[j * nu + i]) continue;
+        let m = H[j * nu + i];
+        for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+          const jj = j + dj, ii = i + di;
+          if (jj >= 0 && ii >= 0 && jj < nv && ii < nu && H[jj * nu + ii] > m) m = H[jj * nu + ii];
+        }
+        H2[j * nu + i] = m;
+      }
+      H.set(H2);
+    }
+  }
   // ignore single stray points: a cell needs ≥2 hits
   let occ = new Uint8Array(nu * nv);
   for (let c = 0; c < nu * nv; c++) occ[c] = cnt[c] >= 2 ? 1 : 0;
@@ -473,12 +498,16 @@ function stripHeights(ctx, u0, u1, v0, v1) {
 /** Rotate/flip the grid so the tallest side (the backrest) is at v = 0. */
 function reorient(ctx) {
   const { L, D } = ctx;
-  const sides = {
-    v0: median(stripHeights(ctx, L * 0.25, L * 0.75, 0, D * 0.2)),
-    v1: median(stripHeights(ctx, L * 0.25, L * 0.75, D * 0.8, D)),
-    u0: median(stripHeights(ctx, 0, L * 0.2, D * 0.25, D * 0.75)),
-    u1: median(stripHeights(ctx, L * 0.8, L, D * 0.25, D * 0.75)),
-  };
+  // from the points themselves (not the 2 cm grid), so sparse scans orient correctly too:
+  // the backrest side is the one whose edge band is tallest
+  const band = { v0: [], v1: [], u0: [], u1: [] };
+  for (let k = 0; k < ctx.local.length / 3; k++) {
+    const u = ctx.local[3 * k], h = ctx.local[3 * k + 1], v = ctx.local[3 * k + 2];
+    if (h < 0.05) continue;
+    if (u > L * 0.25 && u < L * 0.75) { if (v < D * 0.2) band.v0.push(h); else if (v > D * 0.8) band.v1.push(h); }
+    if (v > D * 0.25 && v < D * 0.75) { if (u < L * 0.2) band.u0.push(h); else if (u > L * 0.8) band.u1.push(h); }
+  }
+  const sides = Object.fromEntries(Object.entries(band).map(([k, hs]) => [k, hs.length > 30 ? percentile(hs, 90) : 0]));
   let back = 'v0';
   for (const k of Object.keys(sides)) if ((sides[k] || 0) > (sides[back] || 0) + 0.005) back = k;
   // only proper rotations (never a mirror image), so the viewer shows the real furniture

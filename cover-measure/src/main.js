@@ -85,6 +85,7 @@ function renderHome() {
         <p>Walk around it with your phone for ~30 seconds. We measure length, depth, height, arms, chaise and odd shapes automatically.</p>
         ${STORE.appClipURL ? `<a class="btn primary big" href="${h(STORE.appClipURL)}">Start iPhone scan</a>` : ''}
         <label class="btn ${STORE.appClipURL ? '' : 'primary big'}">Upload a 3D scan<input type="file" accept="${SCAN_ACCEPT}" hidden data-scanfile></label>
+        <button class="btn ghost" data-a="sample">See how it works: try a sample scan</button>
         <details class="hint"><summary>No scanner app?</summary>
           <p>On an iPhone 12 Pro or newer Pro model (LiDAR), the free <b>3d Scanner App</b>, <b>Polycam</b> or <b>Scaniverse</b> work well: scan in LiDAR mode, export as <b>GLB, OBJ, PLY or USDZ</b>, then upload it here.</p>
           <p>Tips: clear cushions/throws off the furniture you don't want covered, keep 1–2 m away, walk all the way round, and include some floor.</p>
@@ -112,6 +113,14 @@ function renderHome() {
     renderMeasure(true);
   }));
   app.querySelector('[data-a=resume]')?.addEventListener('click', () => renderMeasure(true));
+  app.querySelector('[data-a=sample]').addEventListener('click', async (e) => {
+    e.target.disabled = true; e.target.textContent = 'Loading sample…';
+    try {
+      const res = await fetch('/samples/sectional-sofa.ply');
+      if (!res.ok) throw new Error(`sample not found (${res.status})`);
+      openScan({ buffer: await res.arrayBuffer(), name: 'sample-sectional.ply' });
+    } catch (err) { alert(`Could not load the sample: ${err.message}`); renderHome(); }
+  });
   app.querySelector('[data-scanfile]').addEventListener('change', async (e) => {
     const f = e.target.files[0];
     if (!f) return;

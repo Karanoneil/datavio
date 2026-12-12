@@ -36,12 +36,12 @@ function boxes(list) { // [[x0,y0,z0],[x1,y1,z1]] metres → merged mesh
 }
 
 /** Turn a mesh into a noisy, rotated point-cloud "scan" with floor + optional wall. */
-function fakeScan(mesh, { wallZ = null, rot = 0.6, noise = 0.004, cmZup = false, floorSize = 2.2 } = {}) {
+function fakeScan(mesh, { wallZ = null, rot = 0.6, noise = 0.004, cmZup = false, floorSize = 2.2, samples = 300000 } = {}) {
   const s = { pos: [...mesh.pos], idx: [...mesh.idx] };
   const F = floorSize;
   addQuad(s, [-F, 0, -F], [F, 0, -F], [F, 0, F], [-F, 0, F]);
   if (wallZ !== null) addQuad(s, [-F, 0, wallZ], [F, 0, wallZ], [F, 2.4, wallZ], [-F, 2.4, wallZ]);
-  const pts = samplePoints(Float32Array.from(s.pos), Uint32Array.from(s.idx), 300000, 7);
+  const pts = samplePoints(Float32Array.from(s.pos), Uint32Array.from(s.idx), samples, 7);
   let seed = 3;
   const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
   const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
@@ -173,5 +173,21 @@ test('sectional scan → chaise layout, side and sizes for the cover model', () 
     near(r.dims.depth, 95, 2.5, 'regular depth');
     near(r.dims.chaiseWidth, 90, 2.5, 'chaise width');
     near(r.dims.chaiseDepth, 160, 2.5, 'chaise length');
+  }
+});
+
+test('sparse scan (thinned export, ~1 point per 2 cm cell) still orients and measures correctly', () => {
+  const mesh = boxes([
+    [[-1.3, 0, -0.475], [1.3, 0.33, 0.475]], [[0.4, 0, 0.475], [1.3, 0.33, 1.125]],
+    [[-1.1, 0.33, -0.2], [1.3, 0.45, 0.475]], [[0.4, 0.33, 0.475], [1.3, 0.45, 1.125]],
+    [[-1.3, 0.33, -0.475], [1.3, 0.85, -0.2]], [[-1.3, 0.33, -0.2], [-1.1, 0.62, 0.475]],
+  ]);
+  for (const samples of [40000, 90000]) {
+    const r = analyzeScan({ positions: fakeScan(mesh, { rot: -1.1, floorSize: 2.6, samples, noise: 0.005 }), isPointCloud: true });
+    assert.equal(r.type, 'sofa');
+    assert.equal(r.extra.layout, 'chaise right', `${samples} pts`);
+    near(r.dims.height, 85, 2.5, `back height @${samples}`);
+    near(r.dims.seatHeight, 45, 2, `seat height @${samples}`);
+    near(r.dims.seatDepth, 67.5, 4, `seat depth @${samples}`);
   }
 });
