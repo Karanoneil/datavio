@@ -11,7 +11,7 @@ jobs:
       run:
         working-directory: cover-measure/ios-lidar
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Generate Xcode project
@@ -25,11 +25,20 @@ jobs:
           tail -n 30 build.log
           # surface compiler errors as annotations (readable without the logs)
           grep -E ": error: " build.log | sort -u | head -40 | while IFS= read -r line; do echo "::error::${line#*/ios-lidar/}"; done
-          ls -R build 2>/dev/null | head -5
+          # proof of what was built (visible as notices without opening the logs)
+          echo "::notice::$(grep -E '\*\* BUILD (SUCCEEDED|FAILED) \*\*' build.log | tail -1) · $(grep -c 'SwiftCompile' build.log) Swift compile steps · $(grep -c ': warning: ' build.log) warnings"
+          app=$(find ~/Library/Developer/Xcode/DerivedData -name 'CoverScan.app' -path '*Release-iphoneos*' | head -1)
+          if [ -n "$app" ]; then
+            echo "::notice::App $(du -sh "$app" | cut -f1) · contains: $(ls "$app" | tr '\n' ' ')"
+            clip=$(find "$app" -name 'CoverScanClip.app' | head -1)
+            echo "::notice::App Clip embedded: ${clip:+yes ($(du -sh "$clip" | cut -f1))}${clip:-NO}"
+            echo "::notice::Binary: $(file "$app/CoverScan" | cut -d: -f2)"
+          fi
+          grep -E ": warning: " build.log | grep -v "Run script build phase" | sort -u | head -8 | while IFS= read -r line; do echo "::warning::${line#*/ios-lidar/}"; done
           exit $status
       - name: Upload build log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: build-log
           path: cover-measure/ios-lidar/build.log
