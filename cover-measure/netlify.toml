@@ -7,3 +7,9 @@
   from = "/scan"
   to = "/"
   status = 200
+
+# Apple reads this to allow the App Clip to open from links on this domain
+[[headers]]
+  for = "/.well-known/apple-app-site-association"
+  [headers.values]
+    Content-Type = "application/json"

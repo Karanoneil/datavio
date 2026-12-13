@@ -17,6 +17,9 @@ export const STORE = {
   ],
   // iPhone LiDAR capture: your App Clip / app link (see ios-lidar/README.md). Leave '' until it is live;
   // customers can still upload a scan from a free scanner app (3d Scanner App, Polycam, Scaniverse).
-  appClipURL: '',
+  appClipURL: '',      // e.g. 'https://coverfit-measure.netlify.app/scan'
+  appleTeamId: '',     // developer.apple.com → Membership, e.g. 'A1B2C3D4E5'
+  appClipBundleId: '', // e.g. 'com.yourshop.CoverScan.Clip'
+  appStoreId: '',      // optional: numeric Apple ID of the full app, shows Safari's App Clip banner
   defaultRepeatCm: 25, // real-world size of one pattern repeat
 };
